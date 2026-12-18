@@ -1,0 +1,28 @@
+openGauss Milvus Go compatibility SDK
+
+This SDK is licensed under the Mulan Permissive Software License, Version 2
+(MulanPSL-2.0). See LICENSE.
+
+This repository hosts the Go module:
+gitcode.com/opengauss/openGauss-milvus-go-sdk
+
+It does not copy or vendor Milvus SDK or openGauss Go driver source code;
+those packages are imported as Go module dependencies.
+
+Planned and declared direct Go module dependencies include:
+- github.com/milvus-io/milvus/client/v3 v3.0.0 (Apache License, Version 2.0)
+  https://github.com/milvus-io/milvus
+- github.com/milvus-io/milvus-proto/go-api/v3 v3.0.1 (Apache License, Version 2.0)
+  https://github.com/milvus-io/milvus-proto
+- gitcode.com/opengauss/openGauss-connector-go-pq v1.0.9 (MIT License)
+  https://gitcode.com/opengauss/openGauss-connector-go-pq
+- github.com/x448/float16 v0.8.4 (MIT License)
+  https://github.com/x448/float16
+- google.golang.org/grpc v1.80.0 (Apache License, Version 2.0)
+  https://github.com/grpc/grpc-go
+- google.golang.org/protobuf v1.36.11 (BSD-3-Clause)
+  https://github.com/protocolbuffers/protobuf-go
+
+Test-only github.com/stretchr/testify is not a runtime dependency of this module.
+Dependency modules and their transitive dependencies retain their own licenses
+and notices. Preserve those materials when redistributing binaries built with them.
