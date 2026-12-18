@@ -21,7 +21,7 @@
 | `DescribeCollection(ctx, option)` | `client.DescribeCollection(ctx, milvusclient.NewDescribeCollectionOption(name))` | 返回官方 `entity.Collection`，包含 Schema、加载状态与一致性配置。 |
 | `HasCollection(ctx, option)` | `client.HasCollection(ctx, milvusclient.NewHasCollectionOption(name))` | 判断当前逻辑库中集合是否存在。 |
 | `ListCollections(ctx, option)` | `client.ListCollections(ctx, milvusclient.NewListCollectionOption())` | 列出当前逻辑库内的全部集合名称。 |
-| `DropCollection(ctx, option)` | `client.DropCollection(ctx, milvusclient.NewDropCollectionOption(name))` | 删除集合及其数据、索引、别名与目录登记；含 BM25 时一并清理关联语料与文本索引，详见 [集合指南](03_Collections.md)。 |
+| `DropCollection(ctx, option)` | `client.DropCollection(ctx, milvusclient.NewDropCollectionOption(name))` | 集合仍有关联别名时返回 `ErrConflict`，需先调用 `DropAlias` 解除所有别名。传入别名返回 `ErrInvalidArgument`。按集合名删除集合及其数据、索引与目录登记。含 BM25 时一并清理关联语料与文本索引，详见 [集合指南](03_Collections.md)。 |
 | `RenameCollection(ctx, option)` | `client.RenameCollection(ctx, milvusclient.NewRenameCollectionOption(name, "items_v2"))` | 在当前逻辑库内重命名集合，保留数据、索引及已有别名指向。 |
 | `TruncateCollection(ctx, option)` | `client.TruncateCollection(ctx, milvusclient.NewTruncateCollectionOption(name))` | 清空集合全部数据，保留 Schema、索引、加载状态与自动主键序列。 |
 | `GetCollectionStats(ctx, option)` | `client.GetCollectionStats(ctx, milvusclient.NewGetCollectionStatsOption(name))` | 返回集合物理行数统计 `row_count`（包含未清理的历史版本）。 |

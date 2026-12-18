@@ -13,6 +13,6 @@
  * See the Mulan PSL v2 for more details.
  */
 
-// Package milvusclient is planned to provide an openGauss-backed Go client compatible with Milvus Go SDK v3.0.0.
-// This initial PR establishes the module scaffold; client APIs land in subsequent PRs (PR2-PR3).
+// Package milvusclient provides an openGauss-backed Go client compatible with Milvus Go SDK v3.0.0.
+// It supports connection management and database, collection, field, alias, partition and index lifecycle operations.
 package milvusclient

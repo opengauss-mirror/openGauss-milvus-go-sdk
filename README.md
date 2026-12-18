@@ -1,14 +1,12 @@
 # openGauss Milvus Go 兼容 SDK
 
-> **仓库迁入进度**：当前为 PR1（项目骨架、MulanPSL-2.0 开源合规与完整架构/开发者文档）。核心底座与资源管理（PR2）、过滤与读写检索/BM25/混合重排/迭代器（PR3）、实库集成测试与可运行示例（PR4）将按序合入。
-
 本模块为独立的 Go SDK，复用官方 Milvus Go SDK v3.0.0 的公开类型与 Options 接口，底层通过 openGauss 数据库执行向量存储、索引与检索操作。支持范围以[公开兼容清单](doc/developer/00_Supported_API.md)为准。
 
 ## 环境与构建
 
 - **Go 版本要求**：Go 1.24.9 及以上
 
-当前 PR1 阶段可从仓库根目录直接运行骨架静态检查与冒烟单元测试：
+从仓库根目录运行静态检查与单元测试：
 
 ```sh
 go vet ./...
@@ -17,9 +15,6 @@ go test ./...
 
 可选竞态检查：`go test -race ./...`。须在 Go Race Detector 支持的 OS/架构组合上运行（例如 Linux/amd64、macOS/arm64 或 Windows/amd64），启用 CGO（`CGO_ENABLED=1`），非 macOS 系统还须安装 C 编译器；Windows/amd64 要求编译器包含 MinGW-w64 v8 或更新的运行库。具体支持范围与工具链要求见 [Go Race Detector](https://go.dev/doc/articles/race_detector#requirements)。
 
-> 待 PR4 迁入 openGauss 实库集成测试套件后，可通过独立测试账号与专用 Schema（请勿指向生产 Schema）运行实库回归：
-> `OPENGAUSS_DSN='...' OPENGAUSS_SCHEMA='milvus_go_test' go test -race -tags integration ./...`
->
 > 为避免口令长期残留在 Go 字符串内存中，请勿将密码写进 DSN，改用 `.pgpass` 口令文件（详见[避免在 DSN 中写入口令](doc/developer/02_Connection.md#避免在-dsn-中写入口令)）。
 
 ## 文档导航
@@ -58,7 +53,7 @@ go test ./...
 
 ## 版本与兼容性说明
 
-- 本 SDK 目前处于开发阶段，尚未发布独立版本 tag；其模块路径（`gitcode.com/opengauss/openGauss-milvus-go-sdk`）与 Go 版本要求独立于 openGauss Go 驱动仓库。
+- 本 SDK 的模块路径（`gitcode.com/opengauss/openGauss-milvus-go-sdk`）与 Go 版本要求独立于 openGauss Go 驱动仓库。
 - 接口设计对齐官方 `github.com/milvus-io/milvus/client/v3 v3.0.0`。旧版 `milvus-sdk-go/v2` 的多参数接口与 v3 差异较大，迁移时需调整对应调用方式。
 - 底层直接依赖已发布的 `gitcode.com/opengauss/openGauss-connector-go-pq` 驱动，无需额外替换上游驱动模块。
 - Go 侧批量写入（`Insert` / `Upsert`）统一使用多行参数化 `INSERT` 在同一事务内分批执行，暂不支持 `COPY BINARY`。
