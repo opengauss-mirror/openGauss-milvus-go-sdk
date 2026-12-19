@@ -328,6 +328,119 @@ func TestConnectStructuredDiagnosticsOverTCP(t *testing.T) {
 	})
 }
 
+func TestPreSQLContextErrorsStructuredWrapping(t *testing.T) {
+	canceledCtx, cancelFn := context.WithCancel(context.Background())
+	cancelFn()
+	expiredCtx, expireFn := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expireFn()
+
+	assertCtxError := func(t *testing.T, err error, wantOp string, wantErr error, wantTimedOut bool) {
+		t.Helper()
+		require.Error(t, err)
+		var sdkErr *Error
+		require.ErrorAs(t, err, &sdkErr)
+		require.ErrorIs(t, err, wantErr)
+		require.Equal(t, wantOp, sdkErr.Op)
+		require.Equal(t, StageExecute, sdkErr.Stage)
+		require.Equal(t, wantErr, sdkErr.Kind)
+		require.Equal(t, wantTimedOut, sdkErr.TimedOut)
+		require.False(t, sdkErr.ConnectionLost)
+		require.NotEmpty(t, sdkErr.Diagnostic)
+	}
+
+	c := new(Client)
+	enterOps := []struct {
+		op   string
+		call func(context.Context) error
+	}{
+		{"GetServerVersion", func(ctx context.Context) error {
+			_, err := c.GetServerVersion(ctx, NewGetServerVersionOption())
+			return err
+		}},
+		{"AnalyzeCollection", func(ctx context.Context) error { return c.AnalyzeCollection(ctx, "items") }},
+		{"HasCollection", func(ctx context.Context) error {
+			_, err := c.HasCollection(ctx, NewHasCollectionOption("items"))
+			return err
+		}},
+		{"ListDatabase", func(ctx context.Context) error { _, err := c.ListDatabase(ctx, NewListDatabaseOption()); return err }},
+		{"CreateDatabase", func(ctx context.Context) error { return c.CreateDatabase(ctx, NewCreateDatabaseOption("db1")) }},
+		{"UseDatabase", func(ctx context.Context) error { return c.UseDatabase(ctx, NewUseDatabaseOption("default")) }},
+		{"QueryIterator", func(ctx context.Context) error {
+			_, err := c.QueryIterator(ctx, NewQueryIteratorOption("items"))
+			return err
+		}},
+		{"QueryIterator.Next", func(ctx context.Context) error {
+			cur := &sqlQueryCursor{client: c, ctx: context.Background(), gate: make(chan struct{}, 1)}
+			_, err := cur.Next(ctx)
+			return err
+		}},
+		{"Iterator.Next", func(ctx context.Context) error {
+			fixed := &fixedResultIterator{client: c}
+			_, err := fixed.Next(ctx)
+			return err
+		}},
+	}
+	for _, tc := range []struct {
+		name     string
+		ctx      context.Context
+		wantErr  error
+		timedOut bool
+	}{
+		{"canceled", canceledCtx, context.Canceled, false},
+		{"expired", expiredCtx, context.DeadlineExceeded, true},
+	} {
+		t.Run("enter/"+tc.name, func(t *testing.T) {
+			for _, op := range enterOps {
+				assertCtxError(t, op.call(tc.ctx), op.op, tc.wantErr, tc.timedOut)
+			}
+		})
+	}
+
+	t.Run("route gate wait timeout wraps structured error", func(t *testing.T) {
+		blocked := new(Client)
+		unlockWrite, err := blocked.route.write(context.Background())
+		require.NoError(t, err)
+		defer unlockWrite()
+
+		for _, op := range []struct {
+			name string
+			call func(context.Context) error
+		}{
+			{"HasCollection", func(ctx context.Context) error {
+				_, err := blocked.HasCollection(ctx, NewHasCollectionOption("items"))
+				return err
+			}},
+			{"ListDatabase", func(ctx context.Context) error {
+				_, err := blocked.ListDatabase(ctx, NewListDatabaseOption())
+				return err
+			}},
+			{"CreateDatabase", func(ctx context.Context) error {
+				return blocked.CreateDatabase(ctx, NewCreateDatabaseOption("db_blocked"))
+			}},
+			{"UseDatabase", func(ctx context.Context) error { return blocked.UseDatabase(ctx, NewUseDatabaseOption("default")) }},
+		} {
+			shortCtx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+			assertCtxError(t, op.call(shortCtx), op.name, context.DeadlineExceeded, true)
+			cancel()
+		}
+	})
+
+	t.Run("query cursor startup, gate wait, and lifetime expiry wrap structured error", func(t *testing.T) {
+		curExpired := &sqlQueryCursor{client: c, ctx: expiredCtx, gate: make(chan struct{}, 1)}
+		assertCtxError(t, curExpired.startupError(context.Background(), "QueryIterator", context.Canceled), "QueryIterator", context.DeadlineExceeded, true)
+
+		_, err := curExpired.Next(context.Background())
+		assertCtxError(t, err, "QueryIterator.Next", context.DeadlineExceeded, true)
+
+		curBusy := &sqlQueryCursor{client: c, ctx: context.Background(), gate: make(chan struct{}, 1)}
+		curBusy.gate <- struct{}{}
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+		defer waitCancel()
+		_, err = curBusy.Next(waitCtx)
+		assertCtxError(t, err, "QueryIterator.Next", context.DeadlineExceeded, true)
+	})
+}
+
 func TestTerminalErrorAndFailedTxCommitClassification(t *testing.T) {
 	require.False(t, isTerminalError(nil))
 	require.False(t, isTerminalError(&pq.Error{Severity: "ERROR", Code: "23514"}))

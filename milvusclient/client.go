@@ -48,6 +48,7 @@ type metaTableKey struct {
 type Client struct {
 	db           *sql.DB
 	cursorDB     *sql.DB
+	queryCursors map[*sqlQueryCursor]struct{}
 	schema       string
 	baseSchema   string
 	databaseName string
@@ -110,7 +111,7 @@ func New(ctx context.Context, config *ClientConfig) (*Client, error) {
 	cursorDB.SetMaxOpenConns(cfg.MaxOpenConns)
 	cursorDB.SetMaxIdleConns(cfg.MaxIdleConns)
 	cursorDB.SetConnMaxLifetime(cfg.ConnMaxLifetime)
-	return &Client{db: db, cursorDB: cursorDB, schema: cfg.Schema, baseSchema: cfg.Schema, databaseName: "default", done: make(chan struct{}), catalogGate: make(chan struct{}, 1), metaReady: make(map[metaTableKey]bool), fillfactor: fillfactor, connector: connector}, nil
+	return &Client{db: db, cursorDB: cursorDB, queryCursors: make(map[*sqlQueryCursor]struct{}), schema: cfg.Schema, baseSchema: cfg.Schema, databaseName: "default", done: make(chan struct{}), catalogGate: make(chan struct{}, 1), metaReady: make(map[metaTableKey]bool), fillfactor: fillfactor, connector: connector}, nil
 }
 
 func upsertFillfactor(override *int) (int, error) {
@@ -143,7 +144,14 @@ func (c *Client) Close(ctx context.Context) error {
 	c.mu.Lock()
 	if !c.closing {
 		c.closing = true
+		cursors := make([]*sqlQueryCursor, 0, len(c.queryCursors))
+		for cursor := range c.queryCursors {
+			cursors = append(cursors, cursor)
+		}
 		go func() {
+			for _, cursor := range cursors {
+				_ = cursor.Close()
+			}
 			c.active.Wait()
 			err := ignoreClosedPoolError(c.db.Close())
 			if c.cursorDB != nil {

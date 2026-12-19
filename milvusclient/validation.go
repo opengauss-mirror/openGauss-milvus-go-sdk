@@ -129,12 +129,3 @@ func onlyFields(message proto.Message, names ...protoreflect.Name) error {
 	}
 	return nil
 }
-
-func validateConsistency(level commonpb.ConsistencyLevel) error {
-	switch level {
-	case commonpb.ConsistencyLevel_Strong, commonpb.ConsistencyLevel_Bounded, commonpb.ConsistencyLevel_Session, commonpb.ConsistencyLevel_Eventually:
-		return nil
-	default:
-		return fmt.Errorf("%w: consistency level %d", ErrUnsupported, level)
-	}
-}
