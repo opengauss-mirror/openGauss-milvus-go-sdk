@@ -36,7 +36,8 @@ _ = collection
 
 示例清理时仅对本次新建的专用测试集合单独执行 `DropCollection`；先确认创建前名称未占用和资源归属，不得删除已有业务集合。
 
-- 调用 `DropCollection` 会一并清理集合数据、内部序列、索引及目录记录（不存在的集合返回 `ErrNotFound`）；若底层物理表已不存在，会执行 `DROP TABLE IF EXISTS ... RESTRICT` 并清理对应目录行。
+- 集合仍有关联别名时，`DropCollection` 返回 `ErrConflict`。请先逐一调用 `DropAlias` 解除所有别名，再用集合名删除集合。直接向 `DropCollection` 传入别名会返回 `ErrInvalidArgument`。
+- 调用 `DropCollection` 会一并清理集合数据、内部序列、索引及目录记录（不存在的集合返回 `ErrNotFound`）。若底层物理表已不存在，仍会清理对应目录行。
 - 集合与数据库已有普通 SQL 表通过随机物理表名与目录映射隔离，不会接管或误删未登记的普通 SQL 表。
 - 若存在依赖集合表或集合序列的外部 SQL 视图、物化视图或外键/默认表达式，删除操作会返回 `ErrConflict`，请先解除外部依赖后再删除。
 
@@ -56,5 +57,7 @@ if err := client.AnalyzeCollection(ctx, "items"); err != nil {
 	return err
 }
 ```
+
+请将 `AnalyzeCollection` 与同一物理表的改名、删除等 DDL 错开执行。SDK 在保护事务中锁定并核对物理表，由独立会话执行 `ANALYZE`。如果 DDL 在两个步骤之间排队，它会等待保护事务释放锁，而 `ANALYZE` 又可能排在该 DDL 之后。锁等待与统计收集共用最长 5 分钟的语句超时，调用方可通过 `context` 设置更短的期限。
 
 > 常规写入、`Flush` 和 `LoadCollection` 不会隐式触发 `ANALYZE`。当操作超时或响应丢失时，会返回 `ErrAnalyzeOutcomeUnknown`，建议核对状态后再继续。

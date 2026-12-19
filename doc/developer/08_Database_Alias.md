@@ -74,5 +74,6 @@ if err := client.DropAlias(ctx, milvusclient.NewDropAliasOption("current")); err
 ```
 
 - **别名约束**：别名只能指向实际集合，不能指向另一个别名；删除别名只移除映射关系，保留原集合数据（删除不存在的别名幂等成功）。
+- 集合仍有关联别名时，`DropCollection` 返回 `ErrConflict`。请先逐一调用 `DropAlias` 解除所有别名，再用集合名删除集合。直接向 `DropCollection` 传入别名会返回 `ErrInvalidArgument`。
 - **重命名（`RenameCollection`）**：仅在当前逻辑库内变更集合名，完整保留数据、字段 ID、索引及已有别名指向；`ListCollections` 仅返回实际集合名称。
 - **错误类别**：名称冲突返回 `ErrConflict`，集合或目标不存在返回 `ErrNotFound`。
