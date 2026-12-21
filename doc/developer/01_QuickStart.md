@@ -1,8 +1,6 @@
 # 快速开始与迁移指南
 
-> **当前 PR1 阶段说明**：本批 PR 仅交付 Go 模块骨架（`go.mod`、`milvusclient` 包骨架与冒烟单测）和架构/开发文档。下文的客户端接入代码与 `examples/basic` 示例需待 PR2～PR4 对应实现与示例目录合入后再运行。
->
-> 当前阶段可直接从仓库根目录运行的骨架校验命令：
+> 在仓库根目录执行静态检查和单元测试：
 > ```sh
 > go vet ./...
 > go test ./...
@@ -12,9 +10,9 @@
 
 本指南演示通过 openGauss Milvus Go 兼容 SDK 连接 openGauss 数据库，完成集合创建、索引构建、数据写入、向量检索与资源释放的目标用法，并说明从官方 Milvus Go SDK 迁移时的改动要点。
 
-## 环境准备与运行完整示例（待 PR4 迁入示例目录后启用）
+## 环境准备与运行完整示例
 
-确保已安装 **Go 1.24.9 及以上**，并准备好可访问的 openGauss 数据库与专用测试 Schema（待 PR2～PR4 业务实现与 `examples/basic` 示例合入后执行）：
+确保已安装 **Go 1.24.9 及以上**，并准备好可访问的 openGauss 数据库与专用测试 Schema：
 
 ```sh
 export OPENGAUSS_DSN='host=127.0.0.1 port=5432 dbname=postgres user=sdk_test sslmode=verify-full'
@@ -22,11 +20,11 @@ export OPENGAUSS_SCHEMA='milvus_go_example'
 go run ./examples/basic
 ```
 
-> 完整示例源码位于 `examples/basic/main.go` 与 `examples/basic/connect.go`。`OPENGAUSS_DSN` 中包含物理库、端口、认证及 TLS 配置，建议通过环境变量或安全配置注入。
+> 完整示例源码位于 [`examples/basic/main.go`](../../examples/basic/main.go) 与 [`examples/basic/connect.go`](../../examples/basic/connect.go)。`OPENGAUSS_DSN` 中包含物理库、端口、认证及 TLS 配置，建议通过环境变量或安全配置注入。
 
 ## 示例结构与通用调用约定
 
-完整可运行示例（`examples/basic/main.go`，随 PR4 示例工程迁入） 是连接、建集合、索引、加载、写入、读取、搜索与清理的统一入口；连接配置（`examples/basic/connect.go`，随 PR4 示例工程迁入） 从上述环境变量读取 DSN 与 Schema。示例逐一执行 L2、IP、COSINE，输出主键、查询行和搜索分数，并核对索引、加载状态及物理行数。
+完整可运行示例（[`examples/basic/main.go`](../../examples/basic/main.go)）是连接、建集合、索引、加载、写入、读取、搜索与清理的统一入口；连接配置（[`examples/basic/connect.go`](../../examples/basic/connect.go)）从上述环境变量读取 DSN 与 Schema。示例逐一执行 L2、IP、COSINE，输出主键、查询行和搜索分数，并核对索引、加载状态及物理行数。
 
 - 使用独立测试账号及专用 Schema；示例创建 go_business_L2、go_business_IP、go_business_COSINE，仅在创建成功后登记删除操作。不要预先删除同名集合以绕过冲突。
 - 每次业务操作传入带期限的 ctx。CreateIndex、LoadCollection、RefreshLoad、Flush 返回任务时，先检查调用错误，再执行 task.Await(ctx) 并检查错误。
@@ -37,7 +35,7 @@ go run ./examples/basic
 
 ## 索引与加载任务等待
 
-以下示例待 PR2～PR3 对应实现合入后运行，假定已连接客户端且集合 `items` 已创建，包含稠密向量字段 `vector`。代码放在返回 `error` 的函数中，使用 `context`、`time` 标准库、本 SDK 的 `milvusclient` 包及官方 `github.com/milvus-io/milvus/client/v3/entity`、`github.com/milvus-io/milvus/client/v3/index` 包。
+以下示例假定已连接客户端且集合 `items` 已创建，包含稠密向量字段 `vector`。代码放在返回 `error` 的函数中，使用 `context`、`time` 标准库、本 SDK 的 `milvusclient` 包及官方 `github.com/milvus-io/milvus/client/v3/entity`、`github.com/milvus-io/milvus/client/v3/index` 包。
 
 ```go
 ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)

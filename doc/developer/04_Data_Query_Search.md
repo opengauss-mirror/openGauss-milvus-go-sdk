@@ -1,6 +1,6 @@
 # 写入、读取与向量搜索
 
-本 SDK 沿用官方 Milvus Go SDK v3.0.0 的行/列数据构造器与检索 Options。完整可运行示例见 `examples/basic/main.go`。
+本 SDK 沿用官方 Milvus Go SDK v3.0.0 的行/列数据构造器与检索 Options。完整可运行示例见 [`examples/basic/main.go`](../../examples/basic/main.go)。
 
 ## 基本示例
 

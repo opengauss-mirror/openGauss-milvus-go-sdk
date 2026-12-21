@@ -34,7 +34,7 @@ _ = hits
 | **Weighted（默认 `norm_score=true`）** | 先按规则归一化：`COSINE` 转 `(1+s)/2`，`IP` 转 `0.5+atan(s)/π`，`BM25` 转 `2*atan(s)/π`，距离转 `1-2*atan(d)/π`，再加权降序排列。 |
 
 - **权重设置**：使用 `milvusclient.NewWeightedReranker([]float64{0.4, 0.6})` 为每路传入 `[0, 1]` 范围内的权重（不强制总和为 `1`）；某路未命中的主键按 `0` 计入。同分时按主键升序排列。
-- **关闭归一化的部分命中边界**：显式设置 `norm_score=false` 且全部路均为距离型指标（`L2`/`HAMMING`/`JACCARD`）时，当前实现将某路未命中的主键按 `0` 计入，并按加权距离升序排列。因此仅命中部分路的候选可能因缺失路记 `0` 获得更小的加权距离，排在全部路均命中的候选之前。各路候选可能存在部分命中时，建议使用默认 `norm_score=true` 或 `RRF` 策略。该场景的排序测试与行为确认将随 PR3 迁入实现时同步覆盖。
+- **关闭归一化的部分命中边界**：显式设置 `norm_score=false` 且全部路均为距离型指标（`L2`/`HAMMING`/`JACCARD`）时，当前实现将某路未命中的主键按 `0` 计入，并按加权距离升序排列。因此仅命中部分路的候选可能因缺失路记 `0` 获得更小的加权距离，排在全部路均命中的候选之前。各路候选可能存在部分命中时，建议使用默认 `norm_score=true` 或 `RRF` 策略。
 - **高级参数说明**：由于官方 Go `WeightedReranker` 构造器默认不传递 `norm_score`（且外层 builder 未提供 `WithRoundDecimal`），若需关闭归一化（显式 `norm_score=false`）或设置 `round_decimal`（`0～6`，先排序分页后按四舍五入取整），可通过实现官方 `Reranker.GetParams()` 传入对应参数 JSON。
 
 ## 分页、投影与事务说明
