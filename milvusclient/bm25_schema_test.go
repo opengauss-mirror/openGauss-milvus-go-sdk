@@ -16,10 +16,12 @@
 package milvusclient
 
 import (
+	"errors"
 	"github.com/stretchr/testify/require"
 	"strings"
 	"testing"
 
+	"github.com/milvus-io/milvus/client/v3/entity"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -31,6 +33,18 @@ func TestBM25SchemaHasLogicalGeneratedOutputWithoutSQLColumn(t *testing.T) {
 	require.Falsef(t, len(schema.Functions) != 1 || schemaField(schema, "sparse") == nil || !proto.Equal(before, wire), "%v %v", "function schema was lost or the caller's wire mutated", schema)
 	ddl := strings.Join(definitions, ",")
 	require.Falsef(t, strings.Contains(ddl, `"sparse"`) || !strings.Contains(ddl, `"text" TEXT`), "%v %v", "generated sparse must not be stored as a writable column", ddl)
+}
+
+func TestBM25ProjectionOmitsGeneratedOutputAndRejectsExplicitRead(t *testing.T) {
+	schema := entity.NewSchema().ReadProto(bm25TestWire())
+	fields, err := projection(schema, []string{"*"})
+	require.NoError(t, err)
+	for _, field := range fields {
+		require.Falsef(t, field.Name == "sparse", "%v", "wildcard exposed generated sparse data")
+	}
+	if _, err = projection(schema, []string{"sparse"}); !errors.Is(err, ErrUnsupported) {
+		t.Fatal("explicit generated projection must fail", err)
+	}
 }
 
 func TestBM25ManagedFieldValidationKeepsAssignedFunctionReferences(t *testing.T) {

@@ -421,17 +421,3 @@ func (c *Client) withCollection(ctx context.Context, op string, read bool, name 
 		return fn(tx, record)
 	})
 }
-
-// scanStringRows owns the single-column result and preserves partial results on error.
-func scanStringRows(rows *sql.Rows) ([]string, error) {
-	defer rows.Close()
-	result := []string{}
-	for rows.Next() {
-		var value string
-		if err := rows.Scan(&value); err != nil {
-			return result, err
-		}
-		result = append(result, value)
-	}
-	return result, rows.Err()
-}

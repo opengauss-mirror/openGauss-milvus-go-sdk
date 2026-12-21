@@ -65,6 +65,16 @@ func TestDefaultValueTypeMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+func TestNullableOutputColumn(t *testing.T) {
+	field := entity.NewField().WithName("age").WithDataType(entity.FieldTypeInt64).WithNullable(true)
+	col, err := emptyColumn(field)
+	require.NoError(t, err)
+	require.Falsef(t, !col.Nullable(), "%v", "nullable field lost null metadata")
+	err = col.AppendNull()
+	require.NoError(t, err)
+	null, err := col.IsNull(0)
+	require.Falsef(t, err != nil || !null, "%v %v", null, err)
+}
 func TestJSONAndArrayEncoding(t *testing.T) {
 	jsonField := entity.NewField().WithName("payload").WithDataType(entity.FieldTypeJSON)
 	value, err := encodeValue(jsonField, []byte(`{"n":9007199254740993}`))
@@ -86,6 +96,23 @@ func TestRawArrayIntegerRange(t *testing.T) {
 	}
 }
 
+func TestDynamicSchemaAndProjection(t *testing.T) {
+	schema := scalarSchema().WithDynamicFieldEnabled(true)
+	if _, _, err := validateSchema(schema.ProtoMessage()); err != nil {
+		t.Fatal(err)
+	}
+	fields, err := projection(schema, []string{"color"})
+	require.NoError(t, err)
+	if textProjection(fields) != `"_og_dynamic"::text` {
+		t.Fatal(textProjection(fields))
+	}
+	col, err := emptyColumn(fields[0])
+	require.NoError(t, err)
+	err = col.AppendValue([]byte(`{"color":"blue"}`))
+	require.NoError(t, err)
+	value, err := col.GetAsString(0)
+	require.Falsef(t, err != nil || value != "blue", "%v %v", value, err)
+}
 func TestDynamicJSONRejectsStaticCollision(t *testing.T) {
 	schema := scalarSchema().WithDynamicFieldEnabled(true)
 	if _, err := validateDynamicJSON(schema, []byte(`{"id":1}`)); !errors.Is(err, ErrInvalidArgument) {
@@ -97,4 +124,25 @@ func TestDynamicJSONRejectsStaticCollision(t *testing.T) {
 	if _, err := validateDynamicJSON(schema, []byte(`{"x":"中文'"}`)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestNullableJSONResultBuilder(t *testing.T) {
+	// Hydration uses this builder to reject SQL NULL for required fields.
+	required, err := newResultColumnBuilder(entity.NewField().WithName("payload").WithDataType(entity.FieldTypeJSON))
+	require.NoError(t, err)
+	require.Error(t, required.append(nil, false))
+
+	field := entity.NewField().WithName("payload").WithDataType(entity.FieldTypeJSON).WithNullable(true)
+	builder, err := newResultColumnBuilder(field)
+	require.NoError(t, err)
+	err = builder.append([]byte(`null`), true)
+	require.NoError(t, err)
+	err = builder.append(nil, false)
+	require.NoError(t, err)
+	col, err := builder.finish()
+	require.Falsef(t, err != nil || col.Len() != 2, "%v %v", col, err)
+	a, err := col.IsNull(0)
+	require.Falsef(t, err != nil || a, "%v %v", a, err)
+	b, err := col.IsNull(1)
+	require.Falsef(t, err != nil || !b, "%v %v", b, err)
 }
