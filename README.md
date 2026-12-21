@@ -19,6 +19,8 @@ go test ./...
 
 ## 文档导航
 
+[Go 示例](examples/basic/main.go)
+
 ### 入门与核心用法
 - [快速开始与迁移指南](doc/developer/01_QuickStart.md)
 - [公开兼容 API 清单](doc/developer/00_Supported_API.md)
