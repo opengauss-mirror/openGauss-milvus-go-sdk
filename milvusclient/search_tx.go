@@ -176,6 +176,9 @@ func (c *Client) prepareSearchTx(ctx context.Context, tx *sql.Tx, record *collec
 		if err != nil {
 			return nil, err
 		}
+		if physicalANN && !snapshot && grouping.field == nil && spec.halfExpression() {
+			cast = spec.halfCast()
+		}
 		vectors[i] = searchVectorInput{text: text, cast: cast}
 	}
 	return &preparedSearch{record: record, params: params, field: field, metric: metric, scanFields: scanFields, filter: filter, filterArgs: filterArgs, vectors: vectors, rangeSpec: rangeSpec, grouping: grouping, hiddenGroup: hiddenGroup, physicalANN: physicalANN, tuning: tuning}, nil
@@ -207,17 +210,17 @@ func (c *Client) executeSearchTx(ctx context.Context, tx *sql.Tx, prepared *prep
 		}
 	}
 	if params.snapshotBatch > 0 {
-		return searchVectorSnapshot(ctx, tx, c.relation(record.physical), field.Name, metric, scanFields, filter, filterArgs, vectors[0], params, rangeSpec)
+		return searchVectorSnapshot(ctx, tx, c.relation(record.physical), searchColumn(field), metric, scanFields, filter, filterArgs, vectors[0], params, rangeSpec)
 	}
 	if grouping.field == nil {
-		return searchVectorBatches(ctx, tx, c.relation(record.physical), field.Name, metric, scanFields, filter, filterArgs, vectors, params, rangeSpec, physicalANN)
+		return searchVectorBatches(ctx, tx, c.relation(record.physical), searchColumn(field), metric, scanFields, filter, filterArgs, vectors, params, rangeSpec, physicalANN)
 	}
 	results = make([]ResultSet, len(vectors))
 	for i, vector := range vectors {
 		args := append([]any(nil), filterArgs...)
 		args = append(args, vector.text)
 		parameter := fmt.Sprintf("$%d", len(args)) + vector.cast
-		vf := pq.QuoteIdentifier(field.Name)
+		vf := pq.QuoteIdentifier(searchColumn(field))
 		expression, _, err := vectorDistanceExpressions(metric, vf, parameter, vector.text, false)
 		if err != nil {
 			return nil, err
@@ -229,7 +232,7 @@ func (c *Client) executeSearchTx(ctx context.Context, tx *sql.Tx, prepared *prep
 		requestFilter := "(" + filter + ") AND (" + rangeFilter + ")"
 		args = append(args, rangeArgs...)
 		args = append(args, params.topK, params.offset)
-		query, err := groupedVectorSearchStatement(c.relation(record.physical), scanFields, field.Name, pk.Name, requestFilter, expression, metric, grouping, len(args)-1)
+		query, err := groupedVectorSearchStatement(c.relation(record.physical), scanFields, searchColumn(field), fieldColumn(pk), requestFilter, expression, metric, grouping, len(args)-1)
 		if err != nil {
 			return nil, err
 		}

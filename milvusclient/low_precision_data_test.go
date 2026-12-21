@@ -51,11 +51,11 @@ func TestLowPrecisionSchemaRetainsLogicalTypeAndNullable(t *testing.T) {
 			if err != nil {
 				t.Fatal(tc.name, nullable, err)
 			}
-			wantColumn := `"v" pg_catalog.vector(4)`
+			wantColumn := `"f101" pg_catalog.vector(4)`
 			if !nullable {
 				wantColumn += " NOT NULL"
 			}
-			if columns[3] != wantColumn || got.Fields[1].DataType != tc.kind || got.Fields[1].Nullable != nullable {
+			if columns[5] != wantColumn || got.Fields[1].DataType != tc.kind || got.Fields[1].Nullable != nullable {
 				t.Fatal(tc.name, columns, got.Fields[1])
 			}
 		}

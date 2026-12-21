@@ -20,6 +20,7 @@ package milvusclient
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"github.com/stretchr/testify/require"
 	"reflect"
@@ -155,9 +156,12 @@ func fastCreateAssertCommitted(t *testing.T, c *Client, name string, indexes []s
 	names, err := c.ListIndexes(ctx, NewListIndexOption(name))
 	require.Falsef(t, err != nil || !reflect.DeepEqual(names, indexes), "%v %v %v", "unexpected committed indexes", names, err)
 	physical := collectionPhysicalName(t, c, name)
-	var partitionLoaded bool
-	if err = c.db.QueryRowContext(ctx, "SELECT loaded FROM "+c.relation(partitionCatalogName)+" WHERE collection_physical=$1 AND name=$2", physical, defaultPartitionName).Scan(&partitionLoaded); err != nil || partitionLoaded {
-		t.Fatal("default partition must be committed and unloaded", partitionLoaded, err)
+	var data string
+	require.NoError(t, c.db.QueryRowContext(ctx, "SELECT definition FROM "+c.relation(catalogName)+" WHERE physical_name=$1", physical).Scan(&data))
+	var def collectionDefinition
+	require.NoError(t, json.Unmarshal([]byte(data), &def))
+	if loaded, ok := def.SQL.Partitions[defaultPartitionName]; !ok || loaded {
+		t.Fatal("default partition must be committed and unloaded")
 	}
 	return physical
 }
@@ -178,7 +182,7 @@ func TestFastCreateSQLSecondIndexFailurePreservesCommittedStages(t *testing.T) {
 	var first, second, sequence bool
 	const presence = " FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=$1 AND r.relname="
 	query := "SELECT EXISTS(SELECT 1" + presence + "$2),EXISTS(SELECT 1" + presence + "$3),EXISTS(SELECT 1" + presence + "$4)"
-	if err = c.db.QueryRowContext(ctx, query, c.schema, physicalANNIndexName(physical, "v1"), physicalANNIndexName(physical, "v2"), physical+"_auto").Scan(&first, &second, &sequence); err != nil || !first || second || !sequence {
+	if err = c.db.QueryRowContext(ctx, query, c.schema, physicalANNIndexName(physical, "v1", 101), physicalANNIndexName(physical, "v2", 102), physical+"_auto").Scan(&first, &second, &sequence); err != nil || !first || second || !sequence {
 		t.Fatal("expected base AutoID sequence and first index, with failed DDL rolled back", first, second, sequence, err)
 	}
 }

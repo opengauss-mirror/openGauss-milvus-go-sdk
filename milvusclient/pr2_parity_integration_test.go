@@ -35,7 +35,6 @@ import (
 	"github.com/milvus-io/milvus/client/v3/index"
 	official "github.com/milvus-io/milvus/client/v3/milvusclient"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 )
 
 func setupVarCharAutoIDCollection(t *testing.T, c *Client, name string, maxLen int64, schemaAutoID bool) string {
@@ -324,9 +323,9 @@ func TestUnicodeFieldNamesAndLegacyReadability(t *testing.T) {
 	t.Cleanup(func() { _ = c.DropCollection(ctx, official.NewDropCollectionOption(legacyName)) })
 	var physical string
 	var rawSchema []byte
-	require.NoError(t, c.db.QueryRowContext(ctx, "SELECT physical_name, schema_data FROM "+c.relation(catalogName)+" WHERE name=$1", legacyName).Scan(&physical, &rawSchema))
-	pb := new(schemapb.CollectionSchema)
-	require.NoError(t, proto.Unmarshal(rawSchema, pb))
+	require.NoError(t, c.db.QueryRowContext(ctx, "SELECT physical_name, definition FROM "+c.relation(catalogName)+" WHERE name=$1", legacyName).Scan(&physical, &rawSchema))
+	pb, meta, _, err := decodeDefinition(string(rawSchema), legacyName, false)
+	require.NoError(t, err)
 	pb.Fields = append(pb.Fields, &schemapb.FieldSchema{
 		FieldID:    200,
 		Name:       "_legacy_col",
@@ -334,11 +333,12 @@ func TestUnicodeFieldNamesAndLegacyReadability(t *testing.T) {
 		Nullable:   true,
 		TypeParams: []*commonpb.KeyValuePair{{Key: "max_length", Value: "32"}},
 	})
-	updatedSchema, err := proto.Marshal(pb)
+	meta.NextFieldID = 201
+	updatedSchema, err := encodeDefinition(pb, meta)
 	require.NoError(t, err)
-	_, err = c.db.ExecContext(ctx, `ALTER TABLE `+c.relation(physical)+` ADD COLUMN "_legacy_col" TEXT`)
+	_, err = c.db.ExecContext(ctx, `ALTER TABLE `+c.relation(physical)+` ADD COLUMN "f200" TEXT`)
 	require.NoError(t, err)
-	_, err = c.db.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET schema_data=$1 WHERE physical_name=$2", updatedSchema, physical)
+	_, err = c.db.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET definition=$1 WHERE physical_name=$2", updatedSchema, physical)
 	require.NoError(t, err)
 
 	desc, err := c.DescribeCollection(ctx, official.NewDescribeCollectionOption(legacyName))
@@ -509,7 +509,7 @@ func TestStructuredSanitizedDiagnosticsRealDB(t *testing.T) {
 
 	t.Run("business row value never leaks on SQL constraint violation", func(t *testing.T) {
 		const secretRowVal = "pii-row-secret-value-42"
-		_, err := c.db.ExecContext(ctx, "ALTER TABLE "+physicalRel+` ADD CONSTRAINT diag_no_secret CHECK ("label" <> '`+secretRowVal+`')`)
+		_, err := c.db.ExecContext(ctx, "ALTER TABLE "+physicalRel+` ADD CONSTRAINT diag_no_secret CHECK ("f101" <> '`+secretRowVal+`')`)
 		require.NoError(t, err)
 		t.Cleanup(func() {
 			_, _ = c.db.ExecContext(context.Background(), "ALTER TABLE "+physicalRel+" DROP CONSTRAINT IF EXISTS diag_no_secret")

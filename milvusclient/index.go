@@ -18,13 +18,13 @@ package milvusclient
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"github.com/milvus-io/milvus-proto/go-api/v3/milvuspb"
 	"github.com/milvus-io/milvus/client/v3/entity"
 	official "github.com/milvus-io/milvus/client/v3/milvusclient"
 	"google.golang.org/grpc"
 	"math"
+	"regexp"
 	"strconv"
 )
 
@@ -61,6 +61,20 @@ func buildCreateIndexRequest(option CreateIndexOption) (request *milvuspb.Create
 		}
 	}()
 	return option.Request(), nil
+}
+
+// Check the decimal significand before conversion: 1e-500 rounds to float64 zero.
+var zeroBuildRatio = regexp.MustCompile(`^[+-]?(0+([.]0*)?|[.]0+)([eE][+-]?[0-9]+)?$`)
+
+func parseSparseBuildRatio(text string) error {
+	if zeroBuildRatio.MatchString(text) {
+		return nil
+	}
+	value, err := strconv.ParseFloat(text, 64)
+	if err != nil || math.IsNaN(value) || value < 0 || value >= 1 {
+		return fmt.Errorf("%w: drop_ratio_build", ErrInvalidArgument)
+	}
+	return fmt.Errorf("%w: only drop_ratio_build=0 is supported", ErrUnsupported)
 }
 
 func prepareIndexRequest(option CreateIndexOption, fastDefaults bool) (preparedIndex, error) {
@@ -101,12 +115,8 @@ func prepareIndexRequest(option CreateIndexOption, fastDefaults bool) (preparedI
 		return zero, fmt.Errorf("%w: index type", ErrUnsupported)
 	}
 	if ratio, present := params["drop_ratio_build"]; present && !annType {
-		value, err := strconv.ParseFloat(ratio, 64)
-		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value >= 1 {
-			return zero, fmt.Errorf("%w: drop_ratio_build", ErrInvalidArgument)
-		}
-		if value != 0 {
-			return zero, fmt.Errorf("%w: only drop_ratio_build=0 is supported", ErrUnsupported)
+		if err := parseSparseBuildRatio(ratio); err != nil {
+			return zero, err
 		}
 	}
 	// Only a generated BM25 output can infer an omitted metric. Preparation has
@@ -191,6 +201,12 @@ func resolveCollectionIndex(record *collectionRecord, prepared preparedIndex) (c
 		return collectionIndexPlan{}, fmt.Errorf("%w: BM25 requires a generated output", ErrUnsupported)
 	} else if isANNRequestType(def.Type) {
 		def, spec, err = newANNIndexDefinition(field, record.physical, prepared.name, params)
+		// AUTO requests specify the logical index only. Replay must verify
+		// the peer's physical algorithm and settings, including its reloptions.
+		if old, ok := record.indexes[field.Name]; err == nil && ok && def.Type == "AUTOINDEX" && old.Type == def.Type && old.Name == def.Name && old.Metric == def.Metric {
+			def = old
+			spec, err = storedANNIndexSpec(field, old)
+		}
 		if err != nil {
 			return collectionIndexPlan{}, err
 		}
@@ -215,15 +231,19 @@ func (c *Client) createIndexTx(ctx context.Context, tx *sql.Tx, record *collecti
 
 // A nonzero expectedOID binds an attached index to the base create stage.
 func (c *Client) applyCollectionIndex(ctx context.Context, tx *sql.Tx, record *collectionRecord, plan collectionIndexPlan, expectedOID int64) error {
+	if c == nil || tx == nil || record == nil {
+		return ErrInvalidArgument
+	}
 	def, spec := plan.definition, plan.ann
 	bm25 := def.Execution == "BM25"
 	old, exists := record.indexes[def.Field]
 	if exists && old != def {
 		return ErrConflict
 	}
-	// BM25 takes its own source lock and checks expectedOID before touching its corpus.
-	if !bm25 && (expectedOID != 0 || spec.Physical) {
-		if err := c.lockCollectionExpectedOID(ctx, tx, record, collectionLockMode(spec.Physical), expectedOID); err != nil {
+	// Every physical DDL takes the source lock before inspecting indexes or
+	// touching the BM25 corpus, including attached creation stages.
+	if bm25 || spec.Physical || expectedOID != 0 {
+		if err := c.lockCollectionExpectedOID(ctx, tx, record, collectionLockMode(bm25 || spec.Physical), expectedOID); err != nil {
 			return err
 		}
 	}
@@ -251,12 +271,63 @@ func (c *Client) applyCollectionIndex(ctx context.Context, tx *sql.Tx, record *c
 		}
 	}
 	record.indexes[def.Field] = def
-	data, err := json.Marshal(record.indexes)
+	data, err := encodeIndexes(record.indexes, record.collection.Schema)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET indexes=$1 WHERE physical_name=$2", string(data), record.physical)
+	_, err = tx.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET indexes=$1 WHERE physical_name=$2", data, record.physical)
 	return err
+}
+
+// Validate each physical index with the source relation pinned. BM25 also
+// locks and verifies its corpus. Logical exact scans need no SQL index.
+func (c *Client) verifyCollectionIndexes(ctx context.Context, tx *sql.Tx, record *collectionRecord, includeCorpus bool) error {
+	locked := false
+	for _, def := range record.indexes {
+		if def.Physical == "" {
+			continue
+		}
+		if def.Execution == "BM25" {
+			if !includeCorpus {
+				continue
+			}
+			function, spec, err := storedBM25Index(record, def)
+			if err != nil {
+				return err
+			}
+			if err = c.validateBM25CorpusTx(ctx, tx, record, function, def, spec, 0); err != nil {
+				return err
+			}
+			locked = true
+			continue
+		}
+		if !locked {
+			if _, err := c.lockCollectionTableOID(ctx, tx, record.physical, "ACCESS SHARE"); err != nil {
+				return err
+			}
+			locked = true
+		}
+		spec, err := resolveStoredIndex(schemaField(record.collection.Schema, def.Field), def)
+		if err != nil {
+			return err
+		}
+		// DropCollection holds ACCESS EXCLUSIVE on the verified table.
+		// Missing indexes need no cleanup, but a relation of any kind at
+		// the expected name must still pass the full ownership checks.
+		if !includeCorpus && def.Physical == physicalANNIndexName(record.physical, def.Name, spec.FieldID) {
+			occupied, err := c.physicalNameOccupied(ctx, tx, def.Physical)
+			if err != nil {
+				return err
+			}
+			if !occupied {
+				continue
+			}
+		}
+		if err = c.validatePhysicalIndex(ctx, tx, record, def, spec); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func collectionIndexesReadyForLoad(record *collectionRecord) error {
@@ -287,6 +358,9 @@ func (c *Client) LoadCollection(ctx context.Context, option LoadCollectionOption
 }
 func (c *Client) loadCollectionTx(ctx context.Context, tx *sql.Tx, record *collectionRecord) error {
 	if err := collectionIndexesReadyForLoad(record); err != nil {
+		return err
+	}
+	if err := c.verifyCollectionIndexes(ctx, tx, record, true); err != nil {
 		return err
 	}
 	return c.setCollectionPartitionsLoaded(ctx, tx, record, true)

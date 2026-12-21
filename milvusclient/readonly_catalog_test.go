@@ -40,8 +40,6 @@ func TestMetaTableCacheLifecycleAndEviction(t *testing.T) {
 
 	c.markMetaTableReady("root_schema", catalogName)
 	c.markMetaTableReady("root_schema", aliasCatalogName)
-	require.False(t, c.hasAllCatalogMetaReady("root_schema"))
-	c.markMetaTableReady("root_schema", partitionCatalogName)
 	require.True(t, c.hasAllCatalogMetaReady("root_schema"))
 
 	c.markMetaTableReady("db_other", catalogName)
@@ -87,15 +85,15 @@ func TestMetaTableCacheConcurrentAccess(t *testing.T) {
 	wg.Wait()
 }
 
-func TestDatabaseLifecycleLockKeyIsolation(t *testing.T) {
-	a := &Client{baseSchema: "root_a"}
-	b := &Client{baseSchema: "root_b"}
-	require.NotEqual(t, a.databaseLifecycleLockKey("db1"), b.databaseLifecycleLockKey("db1"))
-	require.NotEqual(t, a.databaseLifecycleLockKey("db1"), a.databaseLifecycleLockKey("db2"))
-	require.NotContains(t, a.databaseLifecycleLockKey("db1"), "\x00")
-	left := &Client{baseSchema: "a:b"}
-	right := &Client{baseSchema: "a"}
-	require.NotEqual(t, left.databaseLifecycleLockKey("c"), right.databaseLifecycleLockKey("b:c"))
+func TestDatabaseSchemaIdentity(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	marker, err := databaseSchemaMarker("_og_db_" + id)
+	require.NoError(t, err)
+	require.Equal(t, "og_milvus:v1:database:"+id, marker)
+	for _, name := range []string{"public", "_og_db_", "_og_db_" + id + "a", "_og_db_X" + id[1:]} {
+		_, err = databaseSchemaMarker(name)
+		require.ErrorIs(t, err, ErrConflict)
+	}
 }
 
 type collectionRows struct{ fakeSessionRows }
@@ -112,18 +110,21 @@ type collectionSession struct {
 
 func (session *collectionSession) Connect(context.Context) (driver.Conn, error) { return session, nil }
 func (session *collectionSession) Driver() driver.Driver                        { return nil }
-func (session *collectionSession) Begin() (driver.Tx, error)                    { return session, nil }
-func (session *collectionSession) Commit() error                                { return nil }
-func (session *collectionSession) Rollback() error                              { return nil }
+func (session *collectionSession) BeginTx(_ context.Context, _ driver.TxOptions) (driver.Tx, error) {
+	return session, nil
+}
+func (session *collectionSession) Begin() (driver.Tx, error) { return session, nil }
+func (session *collectionSession) Commit() error             { return nil }
+func (session *collectionSession) Rollback() error           { return nil }
 
 func (session *collectionSession) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
 	session.queries = append(session.queries, fakeSessionQuery{query: query, args: args})
 	if strings.HasPrefix(query, "SELECT 1 FROM ") && session.sequenceLockErr != nil {
 		return nil, session.sequenceLockErr
 	}
-	if strings.Contains(query, "(name,physical_name,schema_data,") {
+	if strings.Contains(query, "(name,physical_name,definition)") {
 		session.physical = args[1].Value.(string)
-		session.data = args[2].Value.([]byte)
+		session.data = []byte(args[2].Value.(string))
 	}
 	if strings.Contains(query, "(alias,collection_physical)") && args[1].Value == session.physical {
 		session.alias = args[0].Value.(string)
@@ -218,13 +219,17 @@ func TestCollectionDropIdentity(t *testing.T) {
 						return collectionRow("r", catalogMarker)
 					}
 					return collectionRow("r", aliasCatalogMarker)
+				case strings.HasPrefix(query, "SELECT collection_physical FROM "):
+					return collectionRow(session.physical)
 				case strings.HasPrefix(query, "SELECT physical_name FROM "):
 					return collectionRow(session.physical)
 				case strings.HasPrefix(query, "SELECT physical_name,"):
 					if args[0].Value != "books" {
 						return collectionRow()
 					}
-					return collectionRow(session.physical, session.data, false, "{}", int64(0))
+					return collectionRow(session.physical, session.data, false, "{}", "books")
+				case strings.HasPrefix(query, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class"):
+					return collectionRow(true)
 				case strings.HasPrefix(query, "SELECT EXISTS"):
 					switch {
 					case strings.HasSuffix(query, " WHERE collection_physical=$1)"):
@@ -276,7 +281,7 @@ func TestCollectionDropIdentity(t *testing.T) {
 				catalogGate: make(chan struct{}, 1), metaReady: make(map[metaTableKey]bool),
 			}
 			defer client.db.Close()
-			for _, table := range []string{catalogName, aliasCatalogName, partitionCatalogName} {
+			for _, table := range []string{catalogName, aliasCatalogName} {
 				client.markMetaTableReady(client.schema, table)
 			}
 			ctx := context.Background()
@@ -284,8 +289,8 @@ func TestCollectionDropIdentity(t *testing.T) {
 			schema.AutoID = test.autoID
 			schema.Fields[0].AutoID = test.autoID
 			require.NoError(t, client.CreateCollection(ctx, NewCreateCollectionOption("books", schema)))
-			tableMarker = "opengauss.milvus.go.collection.v1:" + session.physical
-			sequenceMarker = "opengauss.milvus.go.auto.v1:" + session.physical
+			tableMarker = collectionTableIdentity(session.physical)
+			sequenceMarker = collectionSequenceIdentity(session.physical)
 			require.Contains(t, session.trace(), "COMMENT ON TABLE "+client.relation(session.physical)+" IS '"+tableMarker+"'")
 			sequence := client.relation(session.physical + "_auto")
 			if test.autoID {

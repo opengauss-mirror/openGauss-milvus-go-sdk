@@ -53,7 +53,7 @@ func TestBinarySQLRoundtripNullablePhysicalBitsAndPartialUpsert(t *testing.T) {
 	physical := collectionPhysicalName(t, c, name)
 	var stored string
 	// This assertion intentionally verifies the real SQL bit::text format.
-	if err = c.db.QueryRowContext(ctx, `SELECT "v"::text FROM `+c.relation(physical)+` WHERE "id"=1`).Scan(&stored); err != nil || stored != "0000000010000000" {
+	if err = c.db.QueryRowContext(ctx, `SELECT "f101"::text FROM `+c.relation(physical)+` WHERE "f100"=1`).Scan(&stored); err != nil || stored != "0000000010000000" {
 		t.Fatal("physical bit text or order", stored, err)
 	}
 	rows, err := c.Query(ctx, official.NewQueryOption(name).WithOutputFields("v"))

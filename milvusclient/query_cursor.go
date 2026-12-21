@@ -124,7 +124,7 @@ func (c *Client) openQueryCursor(ctx context.Context, params queryIteratorParame
 	}
 	partition, bound := partitionSQLPredicate(partitions, len(args))
 	predicate := "(" + filter + ") AND (" + partition + ")"
-	selectSQL := queryIteratorStatement(c.relation(record.physical), it.fields, pq.QuoteIdentifier(record.collection.Schema.PKField().Name), predicate)
+	selectSQL := queryIteratorStatement(c.relation(record.physical), it.fields, pq.QuoteIdentifier(fieldColumn(record.collection.Schema.PKField())), predicate)
 	if _, err = it.tx.ExecContext(life, "DECLARE "+queryCursorName+" NO SCROLL CURSOR FOR "+selectSQL, append(args, bound...)...); err != nil {
 		return nil, it.startupError(ctx, op, err)
 	}

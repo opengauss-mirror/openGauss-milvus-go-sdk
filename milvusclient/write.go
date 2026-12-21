@@ -91,9 +91,6 @@ func writeBackPrimaryKeys(option InsertOption, schema *entity.Schema, ids column
 
 // writeRows validates and writes one complete batch using the caller's transaction.
 func (c *Client) beginCollectionWrite(ctx context.Context, tx *sql.Tx, record *collectionRecord, partitionName string) (string, error) {
-	if err := c.lockBM25WriteIfNeededTx(ctx, tx, record); err != nil {
-		return "", err
-	}
 	return c.partitionForWrite(ctx, tx, record, partitionName)
 }
 
@@ -143,9 +140,15 @@ func (c *Client) writeDecodedRows(ctx context.Context, tx *sql.Tx, record *colle
 			return err
 		}
 		fields := writableCollectionFields(schema)
-		names := make([]string, len(fields))
-		for j, field := range fields {
-			names[j] = pq.QuoteIdentifier(field.Name)
+		names := make([]string, 0, len(fields)+2)
+		storageFields := make([]*entity.Field, 0, len(fields))
+		for _, field := range fields {
+			if field.DataType == entity.FieldTypeSparseVector {
+				names = append(names, pq.QuoteIdentifier(fieldColumn(field)))
+				storageFields = append(storageFields, entity.NewField().WithDataType(entity.FieldTypeJSON))
+			}
+			names = append(names, pq.QuoteIdentifier(searchColumn(field)))
+			storageFields = append(storageFields, field)
 		}
 		if schema.EnableDynamicField {
 			names = append(names, `"_og_dynamic"`)
@@ -153,17 +156,38 @@ func (c *Client) writeDecodedRows(ctx context.Context, tx *sql.Tx, record *colle
 		names = append(names, pq.QuoteIdentifier(partitionColumnName))
 		rows := make([][]any, len(decoded))
 		for i, input := range decoded {
-			rows[i] = make([]any, len(fields), len(names))
-			for j, field := range fields {
+			rows[i] = make([]any, 0, len(names))
+			for _, field := range fields {
 				value, present := input[field.Name]
+				var encoded any
+				if field.DataType == entity.FieldTypeSparseVector {
+					if value == nil {
+						if !field.Nullable {
+							return fmt.Errorf("%w: null sparse field", ErrInvalidArgument)
+						}
+						rows[i] = append(rows[i], nil, nil)
+					} else {
+						capacity, e := field.GetDim()
+						if e != nil {
+							return e
+						}
+						logical, vector, e := sparseColumns(value, int(capacity))
+						if e != nil {
+							return e
+						}
+						rows[i] = append(rows[i], logical, vector)
+					}
+					continue
+				}
 				if !present || (value == nil && field.DefaultValue != nil) {
-					rows[i][j], err = defaultValue(field)
+					encoded, err = defaultValue(field)
 				} else {
-					rows[i][j], err = encodeValue(field, value)
+					encoded, err = encodeValue(field, value)
 				}
 				if err != nil {
 					return err
 				}
+				rows[i] = append(rows[i], encoded)
 			}
 			if err = ids.append(input[pk.Name], true); err != nil {
 				return err
@@ -194,7 +218,7 @@ func (c *Client) writeDecodedRows(ctx context.Context, tx *sql.Tx, record *colle
 				return err
 			}
 		}
-		if err = c.insertTextRows(ctx, tx, record, names, rows, fields, schema.EnableDynamicField); err != nil {
+		if err = c.insertTextRows(ctx, tx, record, names, rows, storageFields, schema.EnableDynamicField); err != nil {
 			return err
 		}
 		if err = c.refreshBM25IfIndexedTx(ctx, tx, record); err != nil {

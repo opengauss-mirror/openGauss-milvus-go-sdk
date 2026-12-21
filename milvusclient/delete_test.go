@@ -92,6 +92,9 @@ func TestDeleteOptionSwitchingSelectionClearsPrevious(t *testing.T) {
 
 func TestCompileDeletePredicateDirectStringIDsAndValidation(t *testing.T) {
 	s := stringPKSchema()
+	s.PKField().ID = 100
+	schemaField(s, "tag").ID = 101
+	schemaField(s, "age").ID = 102
 
 	// Chaining WithStringIDs + WithPartition preserves raw string IDs directly.
 	ids := []string{`a"b`, `c\d`, `e'f\"g\\h`, `plain`}
@@ -100,7 +103,7 @@ func TestCompileDeletePredicateDirectStringIDsAndValidation(t *testing.T) {
 	require.NoError(t, err)
 	pred, args, keys, direct, always, err := compileDeletePredicate(s, opt, req)
 	require.NoError(t, err)
-	require.Equal(t, `("pk" IN ($1,$2,$3,$4) AND pg_catalog.md5("pk") IN (pg_catalog.md5($1::text),pg_catalog.md5($2::text),pg_catalog.md5($3::text),pg_catalog.md5($4::text)))`, pred)
+	require.Equal(t, `("f100" IN ($1,$2,$3,$4) AND pg_catalog.md5("f100") IN (pg_catalog.md5($1::text),pg_catalog.md5($2::text),pg_catalog.md5($3::text),pg_catalog.md5($4::text)))`, pred)
 	require.Equal(t, []any{`a"b`, `c\d`, `e'f\"g\\h`, `plain`}, args)
 	require.Equal(t, args, keys)
 	require.True(t, direct)
@@ -112,7 +115,7 @@ func TestCompileDeletePredicateDirectStringIDsAndValidation(t *testing.T) {
 	require.NoError(t, err)
 	pred, args, keys, direct, always, err = compileDeletePredicate(s, nonPKOpt, nonPKReq)
 	require.NoError(t, err)
-	require.Equal(t, `("tag" IN ($1))`, pred)
+	require.Equal(t, `("f101" IN ($1))`, pred)
 	require.Equal(t, []any{`x"y`}, args)
 	require.Nil(t, keys)
 	require.False(t, direct)
@@ -158,7 +161,7 @@ func TestCompileDeletePredicateDirectStringIDsAndValidation(t *testing.T) {
 	require.NoError(t, err)
 	pred, args, keys, direct, always, err = compileDeletePredicate(s, switched, switchedReq)
 	require.NoError(t, err)
-	require.Equal(t, `("age" > $1)`, pred)
+	require.Equal(t, `("f102" > $1)`, pred)
 	require.Equal(t, []any{int64(10)}, args)
 	require.Nil(t, keys)
 	require.False(t, direct)

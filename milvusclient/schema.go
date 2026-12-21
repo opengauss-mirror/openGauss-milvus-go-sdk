@@ -51,10 +51,15 @@ func validateSchemaWithFieldRule(p *schemapb.CollectionSchema, validField func(s
 	if len(p.Fields) < 2 || len(p.Fields) > 64 {
 		return nil, nil, fmt.Errorf("%w: schema needs 2..64 fields", ErrInvalidArgument)
 	}
-	columns := []string{`"_og_row_id" BIGSERIAL PRIMARY KEY`, `"_og_deleted" BOOLEAN NOT NULL DEFAULT FALSE`}
+	columns := []string{
+		`"_og_row_id" BIGSERIAL PRIMARY KEY`,
+		`"_og_deleted" BOOLEAN NOT NULL DEFAULT FALSE`,
+		`"_og_partition" TEXT NOT NULL DEFAULT '_default'`,
+		`"_og_dynamic" JSONB NOT NULL DEFAULT '{}'::jsonb`,
+	}
 	seen := map[string]bool{}
 	primary, vectors := 0, 0
-	for _, field := range p.Fields {
+	for i, field := range p.Fields {
 		allowed := []protoreflect.Name{"name", "description", "is_primary_key", "data_type", "type_params", "autoID", "nullable", "default_value", "element_type"}
 		if bm25.Name != "" {
 			allowed = append(allowed, "is_function_output")
@@ -127,7 +132,16 @@ func validateSchemaWithFieldRule(p *schemapb.CollectionSchema, validField func(s
 				return nil, nil, err
 			}
 		}
-		column := pq.QuoteIdentifier(field.Name) + " " + sqlType
+		name := fieldIDColumn(int64(100 + i))
+		if field.DataType == schemapb.DataType_SparseFloatVector {
+			logical := pq.QuoteIdentifier(name) + " JSONB"
+			if !field.Nullable {
+				logical += " NOT NULL"
+			}
+			columns = append(columns, logical)
+			name += "_sparse"
+		}
+		column := pq.QuoteIdentifier(name) + " " + sqlType
 		if !field.Nullable {
 			column += " NOT NULL"
 		}
@@ -135,9 +149,6 @@ func validateSchemaWithFieldRule(p *schemapb.CollectionSchema, validField func(s
 	}
 	if primary != 1 || vectors == 0 {
 		return nil, nil, fmt.Errorf("%w: one primary key and at least one vector required", ErrInvalidArgument)
-	}
-	if p.EnableDynamicField {
-		columns = append(columns, `"_og_dynamic" JSONB NOT NULL`)
 	}
 	for _, field := range p.Fields {
 		if field.IsPrimaryKey {

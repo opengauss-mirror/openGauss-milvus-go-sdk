@@ -20,15 +20,14 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/milvus-io/milvus-proto/go-api/v3/schemapb"
 	"github.com/milvus-io/milvus/client/v3/entity"
 	official "github.com/milvus-io/milvus/client/v3/milvusclient"
 	"google.golang.org/grpc"
-	"google.golang.org/protobuf/proto"
+	"sort"
 )
 
 const aliasCatalogName = "_og_milvus_aliases"
-const aliasCatalogMarker = "opengauss.milvus.go.aliases.v1"
+const aliasCatalogMarker = "og_milvus:v1:catalog:aliases"
 
 type CreateAliasOption = official.CreateAliasOption
 type DescribeAliasOption = official.DescribeAliasOption
@@ -65,12 +64,48 @@ func (c *Client) nameAvailable(ctx context.Context, tx *sql.Tx, name string) err
 	return nil
 }
 func (c *Client) realCollectionPhysical(ctx context.Context, tx *sql.Tx, name string) (string, error) {
-	var physical string
-	err := tx.QueryRowContext(ctx, "SELECT physical_name FROM "+c.relation(catalogName)+" WHERE name=$1 FOR UPDATE", name).Scan(&physical)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+	record, err := c.readCollection(ctx, tx, name, " FOR UPDATE", false)
+	if err != nil {
+		return "", err
 	}
-	return physical, err
+	return record.physical, nil
+}
+
+// The schema structure lock serializes alias changes. Drain writers on both
+// the previous and new targets in physical-name order before retargeting.
+func (c *Client) lockAliasTargets(ctx context.Context, tx *sql.Tx, alias, target string) error {
+	var old string
+	err := tx.QueryRowContext(ctx, "SELECT collection_physical FROM "+c.relation(aliasCatalogName)+" WHERE alias=$1 FOR UPDATE", alias).Scan(&old)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	names := []string{old}
+	if target != "" && target != old {
+		names = append(names, target)
+		sort.Strings(names)
+	}
+	for _, name := range names {
+		if !collectionPhysicalPattern.MatchString(name) {
+			return ErrConflict
+		}
+		if name == old && old != target {
+			// An externally dropped source has no writers to drain. Keep orphan aliases removable.
+			var exists bool
+			if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=$1 AND r.relname=$2)", c.schema, name).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				continue
+			}
+		}
+		if err = c.lockCollectionTable(ctx, tx, name, "SHARE ROW EXCLUSIVE"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func (c *Client) CreateAlias(ctx context.Context, option CreateAliasOption, callOptions ...grpc.CallOption) error {
 	req, requestErr := checkedRequest(option, callOptions, "collection_name", "alias")
@@ -81,9 +116,7 @@ func (c *Client) CreateAlias(ctx context.Context, option CreateAliasOption, call
 		return ErrInvalidArgument
 	}
 	return c.transaction(ctx, "CreateAlias", false, func(tx *sql.Tx) error {
-		if err := c.lockCollectionNames(ctx, tx); err != nil {
-			return err
-		}
+
 		if err := c.nameAvailable(ctx, tx, req.Alias); err != nil {
 			return err
 		}
@@ -140,11 +173,12 @@ func (c *Client) AlterAlias(ctx context.Context, option AlterAliasOption, callOp
 		return ErrInvalidArgument
 	}
 	return c.transaction(ctx, "AlterAlias", false, func(tx *sql.Tx) error {
-		if err := c.lockCollectionNames(ctx, tx); err != nil {
-			return err
-		}
+
 		physical, err := c.realCollectionPhysical(ctx, tx, req.CollectionName)
 		if err != nil {
+			return err
+		}
+		if err = c.lockAliasTargets(ctx, tx, req.Alias, physical); err != nil {
 			return err
 		}
 		result, err := tx.ExecContext(ctx, "UPDATE "+c.relation(aliasCatalogName)+" SET collection_physical=$1 WHERE alias=$2", physical, req.Alias)
@@ -170,7 +204,8 @@ func (c *Client) DropAlias(ctx context.Context, option DropAliasOption, callOpti
 		return ErrInvalidArgument
 	}
 	return c.transaction(ctx, "DropAlias", false, func(tx *sql.Tx) error {
-		if err := c.lockCollectionNames(ctx, tx); err != nil {
+
+		if err := c.lockAliasTargets(ctx, tx, req.Alias, ""); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "DELETE FROM "+c.relation(aliasCatalogName)+" WHERE alias=$1", req.Alias)
@@ -206,30 +241,18 @@ func (c *Client) RenameCollection(ctx context.Context, option RenameCollectionOp
 		return ErrInvalidArgument
 	}
 	return c.transaction(ctx, "RenameCollection", false, func(tx *sql.Tx) error {
-		if err := c.lockCollectionNames(ctx, tx); err != nil {
-			return err
-		}
+
 		if err := c.nameAvailable(ctx, tx, req.NewName); err != nil {
 			return err
 		}
-		var data []byte
-		err := tx.QueryRowContext(ctx, "SELECT schema_data FROM "+c.relation(catalogName)+" WHERE name=$1 FOR UPDATE", req.OldName).Scan(&data)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+		record, err := c.readCollection(ctx, tx, req.OldName, " FOR UPDATE", false)
 		if err != nil {
 			return err
 		}
-		schema := new(schemapb.CollectionSchema)
-		if err = proto.Unmarshal(data, schema); err != nil {
+		if err = c.lockCollectionTable(ctx, tx, record.physical, "SHARE ROW EXCLUSIVE"); err != nil {
 			return err
 		}
-		schema.Name = req.NewName
-		data, err = proto.Marshal(schema)
-		if err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET name=$1,schema_data=$2 WHERE name=$3", req.NewName, data, req.OldName)
-		return err
+		record.wire.Name = req.NewName
+		return c.persistDefinition(ctx, tx, record)
 	})
 }

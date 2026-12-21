@@ -17,6 +17,7 @@ package milvusclient
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"math"
 	"sort"
@@ -29,6 +30,7 @@ import (
 
 const sparseMaxCapacity = 1000000000
 const sparseMaxNonzero = 16000
+const sparseMaxCoordinates = 32768
 
 type sparseVectorEntry struct {
 	position uint32
@@ -71,46 +73,118 @@ func (a *sparseVectorAccumulator) sort() {
 }
 
 // 将 Go 零基坐标转为 SQL 一基文本。空 Sparse 是有值，与外层 NULL 处理分开。
-func sparseVectorText(value any, capacity int) (string, error) {
+func sparseInput(value any, capacity int) (*sparseVectorAccumulator, error) {
 	accumulator, err := newSparseVectorAccumulator(capacity)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	switch input := value.(type) {
 	case []byte:
-		if len(input)%8 != 0 {
-			return "", fmt.Errorf("%w: sparse wire length", ErrInvalidArgument)
+		if len(input)%8 != 0 || len(input)/8 > sparseMaxCoordinates {
+			return nil, fmt.Errorf("%w: sparse wire length", ErrInvalidArgument)
 		}
 		for start := 0; start < len(input); start += 8 {
 			position := binary.LittleEndian.Uint32(input[start : start+4])
 			weight := math.Float32frombits(binary.LittleEndian.Uint32(input[start+4 : start+8]))
 			if err = accumulator.append(position, weight); err != nil {
-				return "", err
+				return nil, err
 			}
 		}
 	case entity.SparseEmbedding:
-		if isNil(input) || input.FieldType() != entity.FieldTypeSparseVector || input.Len() < 0 {
-			return "", fmt.Errorf("%w: sparse embedding", ErrInvalidArgument)
+		if isNil(input) || input.FieldType() != entity.FieldTypeSparseVector || input.Len() < 0 || input.Len() > sparseMaxCoordinates {
+			return nil, fmt.Errorf("%w: sparse embedding", ErrInvalidArgument)
 		}
 		// 不使用 embedding.Dim 推导字段的固定容量。
 		for i, count := 0, input.Len(); i < count; i++ {
 			position, weight, ok := input.Get(i)
 			if !ok {
-				return "", fmt.Errorf("%w: sparse embedding entry", ErrInvalidArgument)
+				return nil, fmt.Errorf("%w: sparse embedding entry", ErrInvalidArgument)
 			}
 			if err = accumulator.append(position, weight); err != nil {
-				return "", err
+				return nil, err
 			}
 		}
 	default:
-		return "", fmt.Errorf("%w: sparse vector value", ErrInvalidArgument)
+		return nil, fmt.Errorf("%w: sparse vector value", ErrInvalidArgument)
 	}
+	return accumulator, nil
+}
+
+func sparseVectorText(value any, capacity int) (string, error) {
+	a, err := sparseInput(value, capacity)
+	if err != nil {
+		return "", err
+	}
+	return a.sqlText(), nil
+}
+
+func sparseColumns(value any, capacity int) (string, string, error) {
+	a, err := sparseInput(value, capacity)
+	if err != nil {
+		return "", "", err
+	}
+	weights := make(map[uint32]float32, len(a.seen))
+	for pos := range a.seen {
+		weights[pos] = 0
+	}
+	for _, e := range a.entries {
+		weights[e.position] = e.weight
+	}
+	raw, err := json.Marshal(weights)
+	if err != nil {
+		return "", "", err
+	}
+	return string(raw), a.sqlText(), nil
+}
+
+func parseSparseJSON(text string, capacity int) (entity.SparseEmbedding, error) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	start, err := dec.Token()
+	if err != nil || start != json.Delim('{') {
+		return nil, fmt.Errorf("%w: invalid sparse JSON", ErrConflict)
+	}
+	seen := make(map[uint32]bool)
+	var positions []uint32
+	var values []float32
+	nonzero := 0
+	for dec.More() {
+		key, err := dec.Token()
+		name, ok := key.(string)
+		if err != nil || !ok {
+			return nil, fmt.Errorf("%w: invalid sparse coordinate", ErrConflict)
+		}
+		n, err := strconv.ParseUint(name, 10, 32)
+		pos := uint32(n)
+		if err != nil || strconv.FormatUint(n, 10) != name || seen[pos] || len(seen) >= sparseMaxCoordinates || int64(pos) >= int64(capacity) {
+			return nil, fmt.Errorf("%w: invalid or repeated sparse coordinate", ErrConflict)
+		}
+		seen[pos] = true
+		var w *float32
+		if err := dec.Decode(&w); err != nil || w == nil {
+			return nil, fmt.Errorf("%w: invalid sparse weight", ErrConflict)
+		}
+		if *w != 0 {
+			nonzero++
+		}
+		positions = append(positions, pos)
+		values = append(values, *w)
+	}
+	if end, err := dec.Token(); err != nil || end != json.Delim('}') || strings.TrimSpace(text[dec.InputOffset():]) != "" {
+		return nil, fmt.Errorf("%w: invalid sparse JSON", ErrConflict)
+	}
+	if nonzero > sparseMaxNonzero {
+		return nil, fmt.Errorf("%w: sparse nonzero limit", ErrConflict)
+	}
+	return entity.NewSliceSparseEmbedding(positions, values)
+}
+
+func (accumulator *sparseVectorAccumulator) sqlText() string {
 	accumulator.sort()
 	entries := make([]string, len(accumulator.entries))
 	for i, entry := range accumulator.entries {
 		entries[i] = strconv.FormatUint(uint64(entry.position)+1, 10) + ":" + strconv.FormatFloat(float64(entry.weight), 'g', -1, 32)
 	}
-	return "{" + strings.Join(entries, ",") + "}/" + strconv.Itoa(capacity), nil
+	return "{" + strings.Join(entries, ",") + "}/" + strconv.Itoa(int(accumulator.capacity))
 }
 
 // 校验 SQL 声明容量并返回官方 SparseEmbedding。官方构造器会就地排序，

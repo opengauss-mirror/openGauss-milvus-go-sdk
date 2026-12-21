@@ -116,7 +116,7 @@ func (c *Client) Upsert(ctx context.Context, option UpsertOption, callOptions ..
 	return result, nil
 }
 func pkInPredicate(pk *entity.Field, count int) string {
-	pkIdent := pq.QuoteIdentifier(pk.Name)
+	pkIdent := pq.QuoteIdentifier(fieldColumn(pk))
 	params := make([]string, count)
 	for i := 0; i < count; i++ {
 		params[i] = fmt.Sprintf("$%d", i+1)
@@ -161,7 +161,7 @@ func (c *Client) upsertCurrentRows(ctx context.Context, tx *sql.Tx, record *coll
 		fields = append(fields, dynamicField("$meta", true))
 	}
 	pkField := schema.PKField()
-	pk := pq.QuoteIdentifier(pkField.Name)
+	pk := pq.QuoteIdentifier(fieldColumn(pkField))
 	result := map[any]upsertRow{}
 	for start := 0; start < len(keys); start += 256 {
 		end := start + 256

@@ -99,7 +99,7 @@ func TestUpgradeSparseFieldRejectsShrinkDependentAndExistingManifest(t *testing.
 		t.Fatal(string(data), err)
 	}
 	view := c.relation("sparse_expand_external_view")
-	if _, err := c.db.ExecContext(ctx, "CREATE VIEW "+view+" AS SELECT v FROM "+c.relation(physical)); err != nil {
+	if _, err := c.db.ExecContext(ctx, "CREATE VIEW "+view+" AS SELECT f102_sparse FROM "+c.relation(physical)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

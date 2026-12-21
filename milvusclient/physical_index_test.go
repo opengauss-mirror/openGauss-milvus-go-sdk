@@ -34,9 +34,9 @@ func TestPhysicalANNDefinitionCanonicalizesDefaultsAndNames(t *testing.T) {
 	require.NoError(t, err)
 	b, _, err := newANNIndexDefinition(field, "_og_data_0123456789abcdef", "logical", explicit)
 	require.Falsef(t, err != nil || a != b, "%v %v %v", a, b, err)
-	require.Falsef(t, a.Type != "HNSW" || a.Execution != "HNSW" || a.BuildParams != `{"M":16,"efConstruction":64}` || len(a.Physical) != 63 || !strings.HasPrefix(a.Physical, "_og_ann_"), "%v", a)
-	require.Falsef(t, a.Physical != physicalANNIndexName("_og_data_0123456789abcdef", "logical"), "%v", "nondeterministic physical identity")
-	require.Falsef(t, a.Physical == physicalANNIndexName("_og_data_0123456789abcdef", "other") || physicalANNIndexName("ab", "c") == physicalANNIndexName("a", "bc"), "%v", "physical names collide")
+	require.Falsef(t, a.Type != "HNSW" || a.Execution != "HNSW" || a.BuildParams != `{"M":16,"efConstruction":64}` || len(a.Physical) != 48 || !strings.HasPrefix(a.Physical, "_og_idx_"), "%v", a)
+	require.Falsef(t, a.Physical != physicalANNIndexName("_og_data_0123456789abcdef", "logical", field.ID), "%v", "nondeterministic physical identity")
+	require.Falsef(t, a.Physical == physicalANNIndexName("_og_data_0123456789abcdef", "other", field.ID) || physicalANNIndexName("ab", "c", field.ID) == physicalANNIndexName("a", "bc", field.ID), "%v", "physical names collide")
 	if !reflect.DeepEqual(a.params(), map[string]string{"index_type": "HNSW", "metric_type": "L2", "M": "16", "efConstruction": "64"}) {
 		t.Fatal(a.params())
 	}
@@ -72,8 +72,8 @@ func TestPhysicalANNAutoRetainsRequestedTypeAndRejectsStoredTampering(t *testing
 func TestPhysicalANNDDLOwnershipAndIntegerWhitelist(t *testing.T) {
 	spec, err := parseANNIndexSpec(annTestField(entity.FieldTypeFloatVector, 3), index.NewHNSWIndex(entity.L2, 16, 64).Params())
 	require.NoError(t, err)
-	query, err := physicalIndexCreateSQL("a\"schema", "_og_data_test", "vector", "_og_ann_test", spec)
-	want := `CREATE INDEX "_og_ann_test" ON "a""schema"."_og_data_test" USING "hnsw" ("vector" "pg_catalog"."vector_l2_ops") WITH (ef_construction=64,m=16)`
+	query, err := physicalIndexCreateSQL("a\"schema", "_og_data_test", "vector", "_og_idx_test", spec)
+	want := `CREATE INDEX "_og_idx_test" ON "a""schema"."_og_data_test" USING "hnsw" ("vector" "pg_catalog"."vector_l2_ops") WITH (ef_construction=64,m=16)`
 	require.Falsef(t, err != nil || query != want, "%v %v", query, err)
 	mutations := []func(*annIndexSpec){
 		func(s *annIndexSpec) { s.SQLMethod = "hnsw; DROP TABLE x" },

@@ -17,9 +17,7 @@ package milvusclient
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,16 +29,8 @@ import (
 	"github.com/milvus-io/milvus/client/v3/entity"
 )
 
-const bm25CorpusMarker = "opengauss-milvus-sdk:bm25:v1:"
-
-func bm25CorpusName(physical string) string {
-	digest := sha256.Sum256([]byte(physical))
-	return "_og_bm25_" + hex.EncodeToString(digest[:])[:54]
-}
-func physicalBM25IndexName(physical, logical string) string {
-	digest := sha256.Sum256([]byte(physical + "\x00" + logical))
-	return "_og_b25_" + hex.EncodeToString(digest[:])[:55]
-}
+func bm25CorpusName(physical string) string           { return physical + "_bm25" }
+func physicalBM25IndexName(physical, _ string) string { return physical + "_bm25_idx" }
 func canonicalBM25BuildParams(params map[string]float64) string {
 	if params == nil {
 		params = map[string]float64{}
@@ -75,22 +65,16 @@ func newBM25CorpusPlan(schema string, record *collectionRecord, function bm25Fun
 		return bm25CorpusPlan{}, bad
 	}
 	plan := bm25CorpusPlan{schema: schema, source: record.physical, table: bm25CorpusName(record.physical), index: def.Physical}
-	digest := sha256.Sum256([]byte(record.physical))
-	plan.primary = "_og_b25_pk_" + hex.EncodeToString(digest[:])[:52]
+	plan.primary = plan.table + "_pkey"
 	marker := func(kind string) string {
-		value := struct {
-			Kind, Source, Function, Input, Output, Index string
-			InputID, OutputID                            int64
-		}{kind, record.physical, function.Name, function.InputField, function.OutputField, def.Name, function.InputID, function.OutputID}
-		data, _ := json.Marshal(value)
-		return bm25CorpusMarker + string(data)
+		return fmt.Sprintf("og_milvus:v1:bm25_%s:%s:%d:%d", kind, strings.TrimPrefix(record.physical, "_og_data_"), function.InputID, function.OutputID)
 	}
 	plan.tableMarker, plan.indexMarker = marker("corpus"), marker("index")
 	corpus := schemaRelation(schema, plan.table)
 	plan.createTable = "CREATE TABLE " + corpus + ` ("_og_row_id" BIGINT CONSTRAINT ` + pq.QuoteIdentifier(plan.primary) + ` PRIMARY KEY,"_og_text" TEXT NOT NULL)`
-	text := pq.QuoteIdentifier(function.InputField)
+	text := pq.QuoteIdentifier(fieldColumn(source))
 	plan.populate = "INSERT INTO " + corpus + ` ("_og_row_id","_og_text") SELECT "_og_row_id",` + text + "::text FROM " + schemaRelation(schema, record.physical) + ` WHERE NOT "_og_deleted" AND ` + text + " IS NOT NULL"
-	plan.createIndex = "CREATE INDEX " + pq.QuoteIdentifier(plan.index) + " ON " + corpus + ` USING "bm25" ("_og_text")`
+	plan.createIndex = "CREATE INDEX " + pq.QuoteIdentifier(plan.index) + " ON " + corpus + ` USING "bm25" ("_og_text") WITH (dict_path='DEFAULT')`
 	plan.dropTable = "DROP TABLE " + corpus + " RESTRICT"
 	return plan, nil
 }

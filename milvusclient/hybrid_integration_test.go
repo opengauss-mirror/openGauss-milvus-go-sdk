@@ -207,13 +207,13 @@ func TestHybridSQLLaterRouteFailureReturnsNoQueriesAndCanRetry(t *testing.T) {
 	var physical string
 	err := c.db.QueryRowContext(context.Background(), "SELECT physical_name FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&physical)
 	require.NoError(t, err)
-	if _, err = c.db.ExecContext(context.Background(), "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "b" TO "b_moved"`); err != nil {
+	if _, err = c.db.ExecContext(context.Background(), "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "f103" TO "b_moved"`); err != nil {
 		t.Fatal(err)
 	}
 	restored := false
 	t.Cleanup(func() {
 		if !restored {
-			if _, err := c.db.ExecContext(context.Background(), "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "b_moved" TO "b"`); err != nil {
+			if _, err := c.db.ExecContext(context.Background(), "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "b_moved" TO "f103"`); err != nil {
 				t.Error(err)
 			}
 		}
@@ -221,7 +221,7 @@ func TestHybridSQLLaterRouteFailureReturnsNoQueriesAndCanRetry(t *testing.T) {
 	result, err := c.HybridSearch(context.Background(), hybridSQLOption(name))
 	var databaseError *pq.Error
 	require.Falsef(t, result != nil || !errors.As(err, &databaseError) || string(databaseError.Code) != "42703", "%v %v %v", "failed later route published earlier queries", result, err)
-	if _, err = c.db.ExecContext(context.Background(), "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "b_moved" TO "b"`); err != nil {
+	if _, err = c.db.ExecContext(context.Background(), "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "b_moved" TO "f103"`); err != nil {
 		t.Fatal(err)
 	}
 	restored = true
@@ -327,11 +327,11 @@ func TestHybridSQLPhysicalANNAndFailureRestorePoolSettings(t *testing.T) {
 	var physical string
 	err = c.db.QueryRowContext(ctx, "SELECT physical_name FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&physical)
 	require.NoError(t, err)
-	if _, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "label" TO "label_moved"`); err != nil {
+	if _, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "f101" TO "label_moved"`); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
-		if _, err := c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "label_moved" TO "label"`); err != nil {
+		if _, err := c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "label_moved" TO "f101"`); err != nil {
 			t.Error(err)
 		}
 	}()
@@ -362,11 +362,11 @@ func TestHybridSQLPreparesEveryRouteBeforeExecutingFirst(t *testing.T) {
 		}
 		cleanup, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if _, err := c.db.ExecContext(cleanup, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN a_moved TO a`); err != nil {
+		if _, err := c.db.ExecContext(cleanup, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN a_moved TO f102`); err != nil {
 			t.Error(err)
 		}
 	})
-	_, err := c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN a TO a_moved`)
+	_, err := c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN f102 TO a_moved`)
 	require.NoError(t, err)
 	damaged = true
 	// Executing route a would fail with SQLSTATE 42703; route b must reject during preparation first.
@@ -387,7 +387,7 @@ func TestHybridSQLPreparesEveryRouteBeforeExecutingFirst(t *testing.T) {
 		require.NoError(t, c.db.QueryRowContext(ctx, "SELECT 1").Scan(&alive))
 		require.Equal(t, 1, alive)
 	}
-	_, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN a_moved TO a`)
+	_, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN a_moved TO f102`)
 	require.NoError(t, err)
 	damaged = false
 	result, err := c.HybridSearch(ctx, hybridSQLOption(name))

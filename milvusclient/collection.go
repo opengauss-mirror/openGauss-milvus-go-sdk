@@ -117,7 +117,7 @@ func (c *Client) CreateCollection(ctx context.Context, option CreateCollectionOp
 		}
 	}
 	validated = entity.NewSchema().ReadProto(schema)
-	data, err := proto.Marshal(schema)
+	data, err := newDefinition(schema, req.ConsistencyLevel)
 	if err != nil {
 		return err
 	}
@@ -147,18 +147,10 @@ func (c *Client) CreateCollection(ctx context.Context, option CreateCollectionOp
 	defer done()
 	var oid int64
 	err = c.collectionTransactionOnRoute(ctx, op, false, func(tx *sql.Tx) error {
-		if (c.databaseName != "default" && c.databaseName != "") && !c.hasAllCatalogMetaReady(c.schema) {
-			if err := c.ensureCatalogTx(ctx, tx); err != nil {
-				return err
-			}
-		}
-		if err := c.lockCollectionNames(ctx, tx); err != nil {
-			return err
-		}
 		if err := c.nameAvailable(ctx, tx, req.CollectionName); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "INSERT INTO "+c.relation(catalogName)+" (name,physical_name,schema_data,consistency_level) VALUES ($1,$2,$3,$4)", req.CollectionName, physical, data, int(req.ConsistencyLevel)); err != nil {
+		if _, err := tx.ExecContext(ctx, "INSERT INTO "+c.relation(catalogName)+" (name,physical_name,definition) VALUES ($1,$2,$3)", req.CollectionName, physical, data); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "CREATE TABLE "+c.relation(physical)+" ("+strings.Join(columns, ",")+") WITH (fillfactor="+strconv.Itoa(c.fillfactor)+")")
@@ -178,12 +170,9 @@ func (c *Client) CreateCollection(ctx context.Context, option CreateCollectionOp
 			if _, err = tx.ExecContext(ctx, "COMMENT ON SEQUENCE "+sequence+" IS "+pq.QuoteLiteral(marker)); err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(ctx, "ALTER SEQUENCE "+sequence+" OWNED BY "+c.relation(physical)+"."+pq.QuoteIdentifier(validated.PKField().Name)); err != nil {
+			if _, err = tx.ExecContext(ctx, "ALTER SEQUENCE "+sequence+" OWNED BY "+c.relation(physical)+"."+pq.QuoteIdentifier(fieldColumn(validated.PKField()))); err != nil {
 				return err
 			}
-		}
-		if err = c.initializeCollectionPartition(ctx, tx, physical, false); err != nil {
-			return err
 		}
 		_, err = tx.ExecContext(ctx, activePKIndexDDL(c.relation(physical), physical, validated.PKField()))
 		return err
@@ -193,7 +182,7 @@ func (c *Client) CreateCollection(ctx context.Context, option CreateCollectionOp
 	}
 	c.markMetaTableReady(c.schema, catalogName)
 	c.markMetaTableReady(c.schema, aliasCatalogName)
-	c.markMetaTableReady(c.schema, partitionCatalogName)
+
 	for _, prepared := range indexes {
 		err = c.collectionTransactionOnRoute(ctx, op, false, func(tx *sql.Tx) error {
 			record, err := c.createdCollectionForStage(ctx, tx, req.CollectionName, physical)
@@ -253,7 +242,7 @@ func newCollectionPhysicalName() (string, error) {
 // Ann Index Scan (or emit a Bitmap Heap Scan on large iterator snapshots).
 func activePKIndexDDL(tableRelation, physical string, pk *entity.Field) string {
 	indexName := pq.QuoteIdentifier(physical + "_pk_act")
-	pkIdent := pq.QuoteIdentifier(pk.Name)
+	pkIdent := pq.QuoteIdentifier(fieldColumn(pk))
 	keyExpr := pkIdent
 	if pk.DataType == entity.FieldTypeVarChar {
 		keyExpr = "pg_catalog.md5(" + pkIdent + ")"
@@ -327,9 +316,7 @@ func (c *Client) DropCollection(ctx context.Context, option DropCollectionOption
 		return requestErr
 	}
 	return c.transaction(ctx, "DropCollection", false, func(tx *sql.Tx) error {
-		if err := c.lockCollectionNames(ctx, tx); err != nil {
-			return err
-		}
+
 		record, err := c.readCollection(ctx, tx, req.CollectionName, " FOR UPDATE", false)
 		if errors.Is(err, ErrNotFound) {
 			hasAlias, aliasErr := c.hasAliasCatalog(ctx, tx, false)
@@ -388,6 +375,9 @@ func (c *Client) DropCollection(ctx context.Context, option DropCollectionOption
 			}
 			if !marker.Valid || marker.String != collectionTableIdentity(record.physical) {
 				return fmt.Errorf("%w: physical collection identity mismatch", ErrConflict)
+			}
+			if err = c.verifyCollectionIndexes(ctx, tx, record, false); err != nil {
+				return err
 			}
 			if err = protectCollectionViews(ctx, tx, oid); err != nil {
 				return err

@@ -107,7 +107,7 @@ func (c *Client) UpgradeSparseField(ctx context.Context, options SparseFieldUpgr
 		if err != nil {
 			return err
 		}
-		columnNumber, err := sparseUpgradeColumn(ctx, tx, oid, field.Name, old)
+		columnNumber, err := sparseUpgradeColumn(ctx, tx, oid, searchColumn(field), old)
 		if err != nil {
 			return err
 		}
@@ -149,14 +149,14 @@ func (c *Client) UpgradeSparseField(ctx context.Context, options SparseFieldUpgr
 		if err = validateManagedFieldSchema(wire); err != nil {
 			return err
 		}
-		column := pq.QuoteIdentifier(field.Name)
+		column := pq.QuoteIdentifier(searchColumn(field))
 		sqlType := "pg_catalog.sparsevec(" + capacity + ")"
 		statement := "ALTER TABLE " + table + " ALTER COLUMN " + column + " TYPE " + sqlType +
 			" USING pg_catalog.regexp_replace(" + column + "::text, '/[0-9]+$', '/" + capacity + "')::" + sqlType
 		if _, err = tx.ExecContext(ctx, statement); err != nil {
 			return err
 		}
-		if _, err = sparseUpgradeColumn(ctx, tx, oid, field.Name, options.Dimension); err != nil {
+		if _, err = sparseUpgradeColumn(ctx, tx, oid, searchColumn(field), options.Dimension); err != nil {
 			return err
 		}
 		var rowCount int64

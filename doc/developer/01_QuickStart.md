@@ -86,7 +86,7 @@ import "gitcode.com/opengauss/openGauss-milvus-go-sdk/milvusclient"
 
 client, err := milvusclient.New(ctx, &milvusclient.ClientConfig{
 	DSN:          dsn,
-	Schema:       "milvus_go",
+	Schema:       "milvus",
 	MaxOpenConns: 4,
 	MaxIdleConns: 4,
 })

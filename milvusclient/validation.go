@@ -113,6 +113,14 @@ func onlyFields(message proto.Message, names ...protoreflect.Name) error {
 		return fmt.Errorf("%w: nil request", ErrInvalidArgument)
 	}
 	reflected := message.ProtoReflect()
+	if len(reflected.GetUnknown()) > 0 {
+		return fmt.Errorf("%w: unknown protobuf fields", ErrUnsupported)
+	}
+	return knownFieldsOnly(reflected, names...)
+}
+
+// Stored schemas may carry opaque extensions, but known flags must be supported.
+func knownFieldsOnly(reflected protoreflect.Message, names ...protoreflect.Name) error {
 	var unsupported protoreflect.Name
 	reflected.Range(func(field protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
 		if !slices.Contains(names, field.Name()) {
@@ -123,9 +131,6 @@ func onlyFields(message proto.Message, names ...protoreflect.Name) error {
 	})
 	if unsupported != "" {
 		return fmt.Errorf("%w: %s.%s", ErrUnsupported, reflected.Descriptor().Name(), unsupported)
-	}
-	if len(reflected.GetUnknown()) > 0 {
-		return fmt.Errorf("%w: unknown protobuf fields", ErrUnsupported)
 	}
 	return nil
 }

@@ -186,7 +186,7 @@ func TestPRReviewFixesStringPKDeleteAndActivePartialIndex(t *testing.T) {
 			return err
 		}
 		rows, err := tx.QueryContext(ctx,
-			"EXPLAIN SELECT \"pk\" FROM "+c.relation(physical)+` WHERE NOT "_og_deleted" AND ("_og_partition" = $2) AND "pk" IN ($1) AND pg_catalog.md5("pk") IN (pg_catalog.md5($1::text))`,
+			"EXPLAIN SELECT \"f100\" FROM "+c.relation(physical)+` WHERE NOT "_og_deleted" AND ("_og_partition" = $2) AND "f100" IN ($1) AND pg_catalog.md5("f100") IN (pg_catalog.md5($1::text))`,
 			longPK, defaultPartitionName,
 		)
 		if err != nil {

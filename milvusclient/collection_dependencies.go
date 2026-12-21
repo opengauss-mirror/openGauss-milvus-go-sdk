@@ -20,17 +20,18 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 
 	pq "gitcode.com/opengauss/openGauss-connector-go-pq"
 )
 
 // Logical restores preserve physical names and comments, but assign new OIDs.
 func collectionTableIdentity(physical string) string {
-	return "opengauss.milvus.go.collection.v1:" + physical
+	return "og_milvus:v1:collection:" + strings.TrimPrefix(physical, "_og_data_")
 }
 
 func collectionSequenceIdentity(physical string) string {
-	return "opengauss.milvus.go.auto.v1:" + physical
+	return "og_milvus:v1:auto_id:" + strings.TrimPrefix(physical, "_og_data_")
 }
 
 func relationOID(ctx context.Context, tx *sql.Tx, relation string) (int64, error) {
@@ -77,8 +78,11 @@ func (c *Client) lockCollectionSequence(ctx context.Context, tx *sql.Tx, record 
 	}
 	var matches bool
 	err = tx.QueryRowContext(ctx, `SELECT r.oid=$2::oid AND r.relkind IN ('S','L','z','Z') AND
- COALESCE(pg_catalog.obj_description(r.oid,'pg_class')=$3, false)
- FROM pg_catalog.pg_class r WHERE r.oid=$1::pg_catalog.regclass`, sequence, oid, marker.String).Scan(&matches)
+ COALESCE(pg_catalog.obj_description(r.oid,'pg_class')=$3, false) AND EXISTS(
+ SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_attribute a ON a.attrelid=d.refobjid AND a.attnum=d.refobjsubid
+ WHERE d.classid='pg_catalog.pg_class'::regclass AND d.objid=r.oid AND d.refclassid='pg_catalog.pg_class'::regclass
+ AND d.deptype='a' AND d.refobjid=$4::regclass AND a.attname=$5 AND NOT a.attisdropped)
+ FROM pg_catalog.pg_class r WHERE r.oid=$1::pg_catalog.regclass`, sequence, oid, marker.String, c.relation(record.physical), fieldColumn(record.collection.Schema.PKField())).Scan(&matches)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !matches) {
 		return "", fmt.Errorf("%w: AutoID sequence changed", ErrConflict)
 	}
@@ -124,7 +128,7 @@ func (c *Client) lockCollectionTableOID(ctx context.Context, tx *sql.Tx, physica
 	// pg_class rows that a repeatable-read snapshot may still expose.
 	err := tx.QueryRowContext(ctx, `SELECT r.oid::bigint FROM pg_catalog.pg_class r
  JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace
- WHERE r.oid=$1::pg_catalog.regclass AND n.nspname=$2 AND r.relname=$3 AND r.relkind='r'`, table, c.schema, physical).Scan(&oid)
+ WHERE r.oid=$1::pg_catalog.regclass AND n.nspname=$2 AND r.relname=$3 AND r.relkind='r' AND pg_catalog.obj_description(r.oid,'pg_class')=$4`, table, c.schema, physical, collectionTableIdentity(physical)).Scan(&oid)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("%w: physical collection is not a table or changed", ErrConflict)
 	}
@@ -133,11 +137,11 @@ func (c *Client) lockCollectionTableOID(ctx context.Context, tx *sql.Tx, physica
 
 // The caller may bind its operation to an OID saved by an earlier transaction.
 func (c *Client) lockCollectionExpectedOID(ctx context.Context, tx *sql.Tx, record *collectionRecord, mode string, expectedOID int64) error {
-	if expectedOID == 0 {
+	if expectedOID == 0 && mode != "ACCESS EXCLUSIVE" {
 		return c.lockCollectionTable(ctx, tx, record.physical, mode)
 	}
 	oid, err := c.lockCollectionTableOID(ctx, tx, record.physical, mode)
-	if err == nil && oid != expectedOID {
+	if err == nil && expectedOID != 0 && oid != expectedOID {
 		return fmt.Errorf("%w: physical collection OID changed after creation", ErrConflict)
 	}
 	return err

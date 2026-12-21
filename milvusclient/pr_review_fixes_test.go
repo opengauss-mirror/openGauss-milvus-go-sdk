@@ -19,7 +19,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/json"
+
 	"io"
 	"strings"
 	"sync"
@@ -30,7 +30,6 @@ import (
 	"github.com/milvus-io/milvus/client/v3/column"
 	"github.com/milvus-io/milvus/client/v3/entity"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/protobuf/proto"
 )
 
 type stubSQLQuery struct {
@@ -133,9 +132,8 @@ func newStubClient(t *testing.T, drv *stubSQLDriver) *Client {
 		done:         make(chan struct{}),
 		fillfactor:   90,
 		metaReady: map[metaTableKey]bool{
-			{schema: "milvus_test", table: catalogName}:          true,
-			{schema: "milvus_test", table: aliasCatalogName}:     true,
-			{schema: "milvus_test", table: partitionCatalogName}: true,
+			{schema: "milvus_test", table: catalogName}:      true,
+			{schema: "milvus_test", table: aliasCatalogName}: true,
 		},
 	}
 	return c
@@ -146,9 +144,12 @@ func encodedStubSchema(t *testing.T, name string) []byte {
 	s := entity.NewSchema().WithName(name).
 		WithField(entity.NewField().WithName("id").WithDataType(entity.FieldTypeInt64).WithIsPrimaryKey(true)).
 		WithField(entity.NewField().WithName("vec").WithDataType(entity.FieldTypeFloatVector).WithDim(2))
-	data, err := proto.Marshal(s.ProtoMessage())
+	for i, f := range s.Fields {
+		f.ID = int64(i + 100)
+	}
+	data, err := newDefinition(s.ProtoMessage(), 2)
 	require.NoError(t, err)
-	return data
+	return []byte(data)
 }
 
 func newAliasLockStubDriver(t *testing.T, phys string, schemaBytes []byte, requireForUpdate bool, onAliasLookup func(call int) [][]driver.Value) *stubSQLDriver {
@@ -163,7 +164,7 @@ func newAliasLockStubDriver(t *testing.T, phys string, schemaBytes []byte, requi
 				return []string{"relkind", "marker"}, [][]driver.Value{{"r", aliasCatalogMarker}}, nil
 			}
 			if strings.Contains(query, catalogName) && strings.Contains(query, "WHERE name=$1") {
-				return []string{"physical_name", "schema_data", "loaded", "indexes", "consistency_level"}, nil, nil
+				return []string{"physical_name", "definition", "loaded", "indexes", "name"}, nil, nil
 			}
 			if strings.Contains(query, aliasCatalogName) {
 				aliasCalls++
@@ -177,8 +178,8 @@ func newAliasLockStubDriver(t *testing.T, phys string, schemaBytes []byte, requi
 				if requireForUpdate {
 					require.Equal(t, phys, args[0])
 				}
-				return []string{"physical_name", "schema_data", "loaded", "indexes", "consistency_level"},
-					[][]driver.Value{{phys, schemaBytes, true, "{}", int64(2)}}, nil
+				return []string{"physical_name", "definition", "loaded", "indexes", "name"},
+					[][]driver.Value{{phys, schemaBytes, false, "{}", "canonical_col"}}, nil
 			}
 			t.Fatalf("unexpected query: %s args=%v", query, args)
 			return nil, nil, nil
@@ -279,7 +280,7 @@ func TestDropCollectionRejectsAliasAndAliasedCollection(t *testing.T) {
 					}
 				}
 				if strings.Contains(query, catalogName) && strings.Contains(query, "WHERE name=$1") {
-					return []string{"physical_name", "schema_data", "loaded", "indexes", "consistency_level"}, nil, nil
+					return []string{"physical_name", "definition", "loaded", "indexes", "name"}, nil, nil
 				}
 				if strings.Contains(query, aliasCatalogName) && strings.Contains(query, "EXISTS") {
 					return []string{"exists"}, [][]driver.Value{{true}}, nil
@@ -288,8 +289,8 @@ func TestDropCollectionRejectsAliasAndAliasedCollection(t *testing.T) {
 					return []string{"collection_physical"}, [][]driver.Value{{phys}}, nil
 				}
 				if strings.Contains(query, catalogName) && strings.Contains(query, "WHERE physical_name=$1") {
-					return []string{"physical_name", "schema_data", "loaded", "indexes", "consistency_level"},
-						[][]driver.Value{{phys, schemaBytes, false, "{}", int64(2)}}, nil
+					return []string{"physical_name", "definition", "loaded", "indexes", "name"},
+						[][]driver.Value{{phys, schemaBytes, false, "{}", "canonical_col"}}, nil
 				}
 				return []string{"relkind"}, nil, nil
 			},
@@ -319,8 +320,8 @@ func TestDropCollectionRejectsAliasAndAliasedCollection(t *testing.T) {
 					}
 				}
 				if strings.Contains(query, catalogName) && strings.Contains(query, "WHERE name=$1") {
-					return []string{"physical_name", "schema_data", "loaded", "indexes", "consistency_level"},
-						[][]driver.Value{{phys, schemaBytes, false, "{}", int64(2)}}, nil
+					return []string{"physical_name", "definition", "loaded", "indexes", "name"},
+						[][]driver.Value{{phys, schemaBytes, false, "{}", "canonical_col"}}, nil
 				}
 				if strings.Contains(query, aliasCatalogName) && strings.Contains(query, "collection_physical=$1") {
 					return []string{"exists"}, [][]driver.Value{{true}}, nil
@@ -355,8 +356,8 @@ func TestDropCollectionRejectsAliasAndAliasedCollection(t *testing.T) {
 					return []string{"relkind"}, nil, nil
 				}
 				if strings.Contains(query, catalogName) && strings.Contains(query, "WHERE name=$1") {
-					return []string{"physical_name", "schema_data", "loaded", "indexes", "consistency_level"},
-						[][]driver.Value{{phys, schemaBytes, false, "{}", int64(2)}}, nil
+					return []string{"physical_name", "definition", "loaded", "indexes", "name"},
+						[][]driver.Value{{phys, schemaBytes, false, "{}", "canonical_col"}}, nil
 				}
 				t.Fatalf("unexpected query when alias table absent: %s", query)
 				return nil, nil, nil
@@ -391,7 +392,7 @@ func TestCreateCollectionEmitsActivePKPartialIndex(t *testing.T) {
 			schema: entity.NewSchema().WithName("int_col").
 				WithField(entity.NewField().WithName("id").WithDataType(entity.FieldTypeInt64).WithIsPrimaryKey(true)).
 				WithField(entity.NewField().WithName("vec").WithDataType(entity.FieldTypeFloatVector).WithDim(2)),
-			wantContains: `("id")`,
+			wantContains: `("f100")`,
 			wantAbsent:   `pg_catalog.md5`,
 		},
 		{
@@ -399,7 +400,7 @@ func TestCreateCollectionEmitsActivePKPartialIndex(t *testing.T) {
 			schema: entity.NewSchema().WithName("str_col").
 				WithField(entity.NewField().WithName("pk").WithDataType(entity.FieldTypeVarChar).WithMaxLength(65535).WithIsPrimaryKey(true)).
 				WithField(entity.NewField().WithName("vec").WithDataType(entity.FieldTypeFloatVector).WithDim(2)),
-			wantContains: `(pg_catalog.md5("pk"))`,
+			wantContains: `(pg_catalog.md5("f100"))`,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -411,10 +412,6 @@ func TestCreateCollectionEmitsActivePKPartialIndex(t *testing.T) {
 						return []string{"exists"}, [][]driver.Value{{false}}, nil
 					case strings.Contains(query, "pg_catalog.regclass::pg_catalog.oid::bigint"):
 						return []string{"oid"}, [][]driver.Value{{int64(42)}}, nil
-					case strings.Contains(query, "col_description"):
-						return []string{"marker", "valid"}, nil, nil
-					case strings.Contains(query, partitionCatalogName) && strings.Contains(query, "EXISTS"):
-						return []string{"exists"}, [][]driver.Value{{false}}, nil
 					default:
 						return []string{"ok"}, nil, nil
 					}
@@ -450,6 +447,9 @@ func TestUpsertVarCharPKUsesMD5PredicateWithoutExtraParams(t *testing.T) {
 	strSchema := entity.NewSchema().WithName("str_col").
 		WithField(entity.NewField().WithName("pk").WithDataType(entity.FieldTypeVarChar).WithMaxLength(65535).WithIsPrimaryKey(true)).
 		WithField(entity.NewField().WithName("vec").WithDataType(entity.FieldTypeFloatVector).WithDim(2))
+	for i, f := range strSchema.Fields {
+		f.ID = int64(i + 100)
+	}
 	rec := &collectionRecord{
 		physical:   "_og_data_0123456789abcdef0123456789abcdef",
 		collection: &entity.Collection{Name: "str_col", Schema: strSchema},
@@ -477,14 +477,14 @@ func TestUpsertVarCharPKUsesMD5PredicateWithoutExtraParams(t *testing.T) {
 	keys := []any{"k1", "k2"}
 	_, err = c.retireUpsertRows(context.Background(), tx, rec, keys, "_default")
 	require.NoError(t, err)
-	require.Contains(t, updateSQL, `"pk" IN ($1,$2)`)
-	require.Contains(t, updateSQL, `AND pg_catalog.md5("pk") IN (pg_catalog.md5($1::text),pg_catalog.md5($2::text))`)
+	require.Contains(t, updateSQL, `"f100" IN ($1,$2)`)
+	require.Contains(t, updateSQL, `AND pg_catalog.md5("f100") IN (pg_catalog.md5($1::text),pg_catalog.md5($2::text))`)
 	require.Equal(t, []driver.Value{"k1", "k2", "_default"}, updateArgs)
 
 	_, err = c.upsertCurrentRows(context.Background(), tx, rec, keys, "_default")
 	require.NoError(t, err)
-	require.Contains(t, selectSQL, `"pk" IN ($1,$2)`)
-	require.Contains(t, selectSQL, `AND pg_catalog.md5("pk") IN (pg_catalog.md5($1::text),pg_catalog.md5($2::text))`)
+	require.Contains(t, selectSQL, `"f100" IN ($1,$2)`)
+	require.Contains(t, selectSQL, `AND pg_catalog.md5("f100") IN (pg_catalog.md5($1::text),pg_catalog.md5($2::text))`)
 	require.Equal(t, []driver.Value{"k1", "k2", "_default"}, selectArgs)
 }
 
@@ -539,14 +539,19 @@ const reviewTable = "_og_data_0123456789abcdef0123456789abcdef"
 
 func newReviewReadClient(t *testing.T, schema *entity.Schema, indexes map[string]indexDefinition, query stubSQLHandler) *Client {
 	t.Helper()
-	data, err := proto.Marshal(schema.ProtoMessage())
+	for i, f := range schema.Fields {
+		f.ID = int64(i + 100)
+	}
+	data, err := encodeDefinition(schema.ProtoMessage(), collectionSQL{CollectionID: "1", SchemaRevision: 1, NextFieldID: int64(100 + len(schema.Fields)), Partitions: map[string]bool{defaultPartitionName: true}})
 	require.NoError(t, err)
-	defs, err := json.Marshal(indexes)
+	defs, err := encodeIndexes(indexes, schema)
 	require.NoError(t, err)
 	return newStubClient(t, &stubSQLDriver{onQuery: func(sql string, args []driver.Value) ([]string, [][]driver.Value, error) {
 		switch {
-		case strings.HasPrefix(sql, "SELECT physical_name,schema_data"):
-			return make([]string, 5), [][]driver.Value{{reviewTable, data, true, string(defs), int64(2)}}, nil
+		case strings.HasPrefix(sql, "SELECT c.relkind::text"):
+			return []string{"relkind", "marker"}, [][]driver.Value{{"r", catalogMarker}}, nil
+		case strings.HasPrefix(sql, "SELECT physical_name,definition"):
+			return make([]string, 5), [][]driver.Value{{reviewTable, data, true, defs, schema.CollectionName}}, nil
 		case strings.HasPrefix(sql, "SELECT name,loaded"):
 			return []string{"name", "loaded"}, [][]driver.Value{{defaultPartitionName, true}}, nil
 		default:
@@ -558,16 +563,19 @@ func newReviewReadClient(t *testing.T, schema *entity.Schema, indexes map[string
 func TestHNSWCosineExactScansNormalizeNaN(t *testing.T) {
 	ctx := context.Background()
 	schema := advancedGroupSchema(entity.FieldTypeInt64, false).WithName("items")
+	for i, f := range schema.Fields {
+		f.ID = int64(i + 100)
+	}
 	def, spec, err := newANNIndexDefinition(schemaField(schema, "vector"), reviewTable, "nearest", map[string]string{"index_type": "HNSW", "metric_type": "COSINE"})
 	require.NoError(t, err)
-	const normalized = `1-COALESCE(NULLIF(("vector" <=> $2::pg_catalog.vector), 'NaN'::float8), 1.0::float8)`
+	const normalized = `1-COALESCE(NULLIF(("f102" <=> $2::pg_catalog.vector), 'NaN'::float8), 1.0::float8)`
 	c := newReviewReadClient(t, schema, map[string]indexDefinition{"vector": def}, func(sql string, args []driver.Value) ([]string, [][]driver.Value, error) {
 		switch {
 		case strings.Contains(sql, "FROM pg_catalog.pg_am"):
 			return []string{"available"}, [][]driver.Value{{true}}, nil
 		case strings.HasPrefix(sql, physicalIndexStateQuery):
-			state := []driver.Value{def.Physical, "milvus_test", "milvus_test", reviewTable, "vector", spec.SQLMethod, "pg_catalog", spec.SQLOpClass,
-				true, true, false, true, true, true, int64(1), "i", "r", "m=16,ef_construction=64", physicalIndexMarker}
+			state := []driver.Value{def.Physical, "milvus_test", "milvus_test", reviewTable, "f102", spec.SQLMethod, "pg_catalog", spec.SQLOpClass,
+				true, true, false, true, true, true, int64(1), "i", "r", "m=16,ef_construction=64", physicalIndexMarker(reviewTable, 102)}
 			return make([]string, len(state)), [][]driver.Value{state}, nil
 		case strings.Contains(sql, `"_og_iterator_source"`):
 			require.Contains(t, sql, normalized)
@@ -576,7 +584,7 @@ func TestHNSWCosineExactScansNormalizeNaN(t *testing.T) {
 			require.Contains(t, sql, normalized)
 			return []string{"id", "category", "score"}, [][]driver.Value{{"7", "3", 0.0}}, nil
 		default:
-			require.Contains(t, sql, `("vector" <=> $2::pg_catalog.vector) AS "_og_raw"`)
+			require.Contains(t, sql, `("f102" <=> $2::pg_catalog.vector) AS "_og_raw"`)
 			require.NotContains(t, sql, "COALESCE(NULLIF")
 			return []string{"query", "id", "score"}, [][]driver.Value{{int64(1), "8", 1.0}}, nil
 		}
@@ -616,13 +624,13 @@ func TestQueryWithIDsLegacyBooleanFieldNames(t *testing.T) {
 		{entity.NewField().WithName("false").WithDataType(entity.FieldTypeVarChar).WithMaxLength(64), query, []driver.Value{"a'b", "other"}},
 	} {
 		t.Run(tc.pk.Name, func(t *testing.T) {
-			schema := entity.NewSchema().WithName("items").WithField(tc.pk.WithIsPrimaryKey(true))
+			schema := entity.NewSchema().WithName("items").WithField(tc.pk.WithIsPrimaryKey(true)).WithField(entity.NewField().WithName("v").WithDataType(entity.FieldTypeFloatVector).WithDim(2))
 			c := newReviewReadClient(t, schema, nil, func(sql string, args []driver.Value) ([]string, [][]driver.Value, error) {
-				require.Contains(t, sql, `"`+tc.pk.Name+`" IN ($1,$2)`)
+				require.Contains(t, sql, `"f100" IN ($1,$2)`)
 				require.Equal(t, tc.args, args[:2])
 				require.Equal(t, defaultPartitionName, args[2])
 				if tc.pk.DataType == entity.FieldTypeVarChar {
-					require.Contains(t, sql, `pg_catalog.md5("false") IN (pg_catalog.md5($1::text),pg_catalog.md5($2::text))`)
+					require.Contains(t, sql, `pg_catalog.md5("f100") IN (pg_catalog.md5($1::text),pg_catalog.md5($2::text))`)
 					require.NotContains(t, sql, "a'b")
 				}
 				return []string{tc.pk.Name}, [][]driver.Value{{tc.args[0]}}, nil
@@ -643,6 +651,9 @@ func TestQueryWithIDsLegacyBooleanFieldNames(t *testing.T) {
 
 func TestQueryWithIDsPredicateValidation(t *testing.T) {
 	schema := advancedGroupSchema(entity.FieldTypeInt64, false)
+	for i, f := range schema.Fields {
+		f.ID = int64(i + 100)
+	}
 	compile := func(option *queryOption) (string, []any, error) {
 		req, err := option.Request()
 		require.NoError(t, err)
@@ -665,23 +676,25 @@ func TestQueryWithIDsPredicateValidation(t *testing.T) {
 	option := NewQueryOption("items").WithIDs(column.NewColumnInt64("category", []int64{7}))
 	sql, args, err = compile(option)
 	require.NoError(t, err)
-	require.Equal(t, `"category" IN ($1)`, sql)
+	require.Equal(t, `"f101" IN ($1)`, sql)
 	require.Equal(t, []any{int64(7)}, args)
 	sql, args, err = compile(option.WithFilter("id == 9"))
 	require.NoError(t, err)
-	require.Contains(t, sql, `"id"`)
+	require.Contains(t, sql, `"f100"`)
 	require.Equal(t, []any{int64(9)}, args)
 }
 
 func TestBM25SearchStableTiedPages(t *testing.T) {
 	record, function, def, spec := bm25CorpusTestDefinition(t)
+	record.physical = reviewTable
+	def.Physical = physicalBM25IndexName(reviewTable, def.Name)
 	plan, err := newBM25CorpusPlan("milvus_test", record, function, def, spec)
 	require.NoError(t, err)
 	wire, _, err := bindBM25FunctionIDs(record.collection.Schema.ProtoMessage())
 	require.NoError(t, err)
-	data, err := proto.Marshal(wire)
+	data, err := encodeDefinition(wire, collectionSQL{CollectionID: "1", SchemaRevision: 1, NextFieldID: int64(100 + len(wire.Fields)), Partitions: map[string]bool{defaultPartitionName: true}})
 	require.NoError(t, err)
-	defs, err := json.Marshal(map[string]indexDefinition{def.Field: def})
+	defs, err := encodeIndexes(map[string]indexDefinition{def.Field: def}, record.collection.Schema)
 	require.NoError(t, err)
 
 	const one, half = "3ff0000000000000", "3fe0000000000000"
@@ -691,8 +704,10 @@ func TestBM25SearchStableTiedPages(t *testing.T) {
 	var limits []int64
 	c := newStubClient(t, &stubSQLDriver{onQuery: func(sql string, args []driver.Value) ([]string, [][]driver.Value, error) {
 		switch {
-		case strings.HasPrefix(sql, "SELECT physical_name,schema_data"):
-			return make([]string, 5), [][]driver.Value{{record.physical, data, true, string(defs), int64(2)}}, nil
+		case strings.HasPrefix(sql, "SELECT c.relkind::text"):
+			return []string{"relkind", "marker"}, [][]driver.Value{{"r", catalogMarker}}, nil
+		case strings.HasPrefix(sql, "SELECT physical_name,definition"):
+			return make([]string, 5), [][]driver.Value{{record.physical, data, true, defs, wire.Name}}, nil
 		case strings.HasPrefix(sql, "SELECT name,loaded"):
 			return []string{"name", "loaded"}, [][]driver.Value{{defaultPartitionName, true}}, nil
 		case strings.Contains(sql, "FROM pg_catalog.pg_settings"):

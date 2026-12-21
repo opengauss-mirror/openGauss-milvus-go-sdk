@@ -227,8 +227,9 @@ func TestHybridResultsRejectsCorruptRowsWithoutPartialResult(t *testing.T) {
 func TestHybridResultsSQLBindsKeysAndSelectsLatestVisibleVersion(t *testing.T) {
 	pk := hybridResultsPK(entity.FieldTypeVarChar)
 	field := entity.NewField().WithName("label").WithDataType(entity.FieldTypeVarChar)
+	pk.ID, field.ID = 100, 101
 	malicious := "x') OR TRUE --"
 	statement, args, err := hybridHydrationSQL(`"schema"."table"`, pk, []*entity.Field{field}, []string{"p1", "p2"}, []hybridRankHit{{PK: "2", Score: 2}, {PK: malicious, Score: 1}})
 	require.NoError(t, err)
-	require.Falsef(t, strings.Contains(statement, malicious) || !reflect.DeepEqual(args, []any{"p1", "p2", "2", malicious}) || !strings.Contains(statement, `SELECT DISTINCT ON ("id") * FROM "schema"."table" WHERE NOT "_og_deleted"`) || !strings.Contains(statement, `"_og_partition" IN ($1,$2)`) || !strings.Contains(statement, `"id" IN ($3,$4)`) || !strings.Contains(statement, `ORDER BY "id","_og_row_id" DESC`) || !strings.HasPrefix(statement, `SELECT "id"::text,"label"::text FROM (`), "%v %v", statement, args)
+	require.Falsef(t, strings.Contains(statement, malicious) || !reflect.DeepEqual(args, []any{"p1", "p2", "2", malicious}) || !strings.Contains(statement, `SELECT DISTINCT ON ("f100") * FROM "schema"."table" WHERE NOT "_og_deleted"`) || !strings.Contains(statement, `"_og_partition" IN ($1,$2)`) || !strings.Contains(statement, `"f100" IN ($3,$4)`) || !strings.Contains(statement, `ORDER BY "f100","_og_row_id" DESC`) || !strings.HasPrefix(statement, `SELECT "f100"::text,"f101"::text FROM (`), "%v %v", statement, args)
 }

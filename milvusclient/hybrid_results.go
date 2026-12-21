@@ -131,7 +131,7 @@ func hybridHydrationSQL(relation string, pk *entity.Field, fields []*entity.Fiel
 		parameters[i] = "$" + strconv.Itoa(len(args))
 		ordering[i] = "WHEN " + parameters[i] + " THEN " + strconv.Itoa(i)
 	}
-	key := pq.QuoteIdentifier(pk.Name)
+	key := pq.QuoteIdentifier(fieldColumn(pk))
 	allFields := append([]*entity.Field{pk}, fields...)
 	// The caller already selected fused hits. Hydrate their latest currently
 	// visible physical version without retaining any individual route filter.

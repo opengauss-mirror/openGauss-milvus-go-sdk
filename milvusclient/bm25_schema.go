@@ -57,7 +57,7 @@ func collectionBM25Function(record *collectionRecord) (bm25FunctionSpec, bool, e
 	if len(schema.Functions) == 0 {
 		return bm25FunctionSpec{}, false, nil
 	}
-	_, function, err := bindBM25FunctionIDs(schema.ProtoMessage())
+	_, function, err := bindBM25FunctionIDs(storedSchemaForValidation(schema.ProtoMessage()))
 	if err != nil {
 		return bm25FunctionSpec{}, false, fmt.Errorf("%w: stored BM25 function", ErrConflict)
 	}

@@ -8,14 +8,14 @@
 
 | 请求类型 | 适用字段与指标 | 执行方式与维度范围 |
 | --- | --- | --- |
-| `HNSW` | `FloatVector`、`Float16Vector`、`BFloat16Vector`；`L2`/`IP`/`COSINE` | 物理 HNSW 索引，`1～2000` 维 |
+| `HNSW` | `FloatVector`、`Float16Vector`、`BFloat16Vector`；`L2`/`IP`/`COSINE` | 物理 HNSW 索引，`1～2000` 维，FP16 最高 `4000` 维 |
 | `IVF_FLAT` | `FloatVector`、`Float16Vector`、`BFloat16Vector`；`L2`/`IP`/`COSINE` | 物理 IVF 索引，`1～2000` 维 |
 | `BIN_IVF_FLAT` | `BinaryVector`；`HAMMING` | 物理二进制 IVF 索引，`8～64000` 位（须为 8 的倍数） |
-| `AUTOINDEX`（稠密） | `FloatVector`、`Float16Vector`、`BFloat16Vector`；`L2`/`IP`/`COSINE` | 物理 HNSW（固定 `M=16`、`efConstruction=128`），`1～2000` 维 |
+| `AUTOINDEX`（稠密） | `FloatVector`、`Float16Vector`、`BFloat16Vector`；`L2`/`IP`/`COSINE` | 物理 HNSW（固定 `M=16`、`efConstruction=128`），`1～2000` 维，FP16 最高 `4000` 维 |
 | `AUTOINDEX`（二进制） | `BinaryVector`；`HAMMING` | 物理二进制 IVF（固定 `nlist=100`），`8～64000` 位 |
 | `AUTOINDEX`（稀疏） | `SparseVector`；`IP` | 精确内积检索（`drop_ratio=0`） |
 
-> **维度与指标说明**：普通精确存储支持最多 `16000` 维稠密向量，而物理 ANN 索引最高支持 `2000` 维。此外，二进制 `BIN_IVF_FLAT` 与二进制 `AUTOINDEX` 当前仅支持 `HAMMING`；如需使用 `JACCARD`，请创建 `BIN_FLAT` 精确索引。
+> **维度与指标说明**：普通精确存储支持最多 `16000` 维稠密向量，而常规 ANN 索引最高支持 `2000` 维，FP16 的 2001～4000 维 HNSW 使用 halfvec 表达式。此外，二进制 `BIN_IVF_FLAT` 与二进制 `AUTOINDEX` 当前仅支持 `HAMMING`；如需使用 `JACCARD`，请创建 `BIN_FLAT` 精确索引。
 
 ## 创建、加载与搜索示例
 

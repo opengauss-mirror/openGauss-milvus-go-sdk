@@ -96,15 +96,12 @@ func (c *Client) AddCollectionField(ctx context.Context, option AddCollectionFie
 				return fmt.Errorf("%w: dynamic/static field collision", ErrConflict)
 			}
 		}
-		next, err := c.lockFieldIDCounter(ctx, tx, record, schema)
-		if err != nil {
-			return err
+		if record.meta.NextFieldID == math.MaxInt64 {
+			return fmt.Errorf("%w: field ID exhausted", ErrConflict)
 		}
-		field.FieldID = next
-		if _, err = tx.ExecContext(ctx, "UPDATE "+c.relation(fieldIDCatalogName)+" SET next_id=$1 WHERE collection_physical=$2", next+1, record.physical); err != nil {
-			return err
-		}
-		column := pq.QuoteIdentifier(field.Name)
+		field.FieldID = record.meta.NextFieldID
+		record.meta.NextFieldID++
+		column := pq.QuoteIdentifier(fieldIDColumn(field.FieldID))
 		if _, err = tx.ExecContext(ctx, "ALTER TABLE "+c.relation(record.physical)+" ADD COLUMN "+column+" "+sqlType); err != nil {
 			return err
 		}
@@ -183,21 +180,17 @@ func (c *Client) DropCollectionField(ctx context.Context, option DropCollectionF
 				return fmt.Errorf("%w: indexed field", ErrConflict)
 			}
 		}
-		if err = c.lockCollectionTable(ctx, tx, record.physical, "ACCESS EXCLUSIVE"); err != nil {
+		if err = c.lockFieldTable(ctx, tx, record); err != nil {
 			return err
 		}
 		var dependent bool
 		// openGauss RESTRICT alone can invalidate views or remove their indexes.
 		query := "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_depend d JOIN pg_catalog.pg_class r ON r.oid=d.refobjid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attnum=d.refobjsubid WHERE d.refclassid='pg_catalog.pg_class'::regclass AND n.nspname=$1 AND r.relname=$2 AND a.attname=$3 AND NOT a.attisdropped)"
-		if err = tx.QueryRowContext(ctx, query, c.schema, record.physical, field.Name).Scan(&dependent); err != nil {
+		if err = tx.QueryRowContext(ctx, query, c.schema, record.physical, fieldIDColumn(field.FieldID)).Scan(&dependent); err != nil {
 			return err
 		}
 		if dependent {
 			return fmt.Errorf("%w: field has SQL dependents", ErrConflict)
-		}
-		// Seed before deletion so the highest allocated ID cannot be reused.
-		if _, err = c.lockFieldIDCounter(ctx, tx, record, schema); err != nil {
-			return err
 		}
 		fields := make([]*schemapb.FieldSchema, 0, len(schema.Fields)-1)
 		for _, existing := range schema.Fields {
@@ -209,7 +202,7 @@ func (c *Client) DropCollectionField(ctx context.Context, option DropCollectionF
 		if err = validateManagedFieldSchema(schema); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "ALTER TABLE "+c.relation(record.physical)+" DROP COLUMN "+pq.QuoteIdentifier(field.Name)+" RESTRICT"); err != nil {
+		if _, err = tx.ExecContext(ctx, "ALTER TABLE "+c.relation(record.physical)+" DROP COLUMN "+pq.QuoteIdentifier(fieldIDColumn(field.FieldID))+" RESTRICT"); err != nil {
 			return err
 		}
 		return c.persistFieldSchema(ctx, tx, record, schema)
@@ -362,13 +355,14 @@ func expandedFieldSchema(schema *schemapb.CollectionSchema, req *milvuspb.AlterC
 }
 
 func validateManagedFieldSchema(schema *schemapb.CollectionSchema) error {
-	check := proto.Clone(schema).(*schemapb.CollectionSchema)
+	check := storedSchemaForValidation(schema)
 	for _, field := range check.Fields {
 		field.FieldID = 0
 	}
 	// Stored identities were checked while resolving the collection. Validate
 	// the proposed shape as a creation request without changing those identities.
 	for _, function := range check.Functions {
+		function.Id = 0
 		function.InputFieldIds = nil
 		function.OutputFieldIds = nil
 	}
@@ -377,65 +371,21 @@ func validateManagedFieldSchema(schema *schemapb.CollectionSchema) error {
 }
 
 func (c *Client) readFieldSchema(ctx context.Context, tx *sql.Tx, record *collectionRecord) (*schemapb.CollectionSchema, error) {
-	var data []byte
-	if err := tx.QueryRowContext(ctx, "SELECT schema_data FROM "+c.relation(catalogName)+" WHERE physical_name=$1", record.physical).Scan(&data); err != nil {
-		return nil, err
-	}
-	schema := new(schemapb.CollectionSchema)
-	if err := proto.Unmarshal(data, schema); err != nil {
-		return nil, err
-	}
-	return schema, nil
+	return proto.Clone(record.wire).(*schemapb.CollectionSchema), nil
 }
 
 func (c *Client) persistFieldSchema(ctx context.Context, tx *sql.Tx, record *collectionRecord, schema *schemapb.CollectionSchema) error {
-	data, err := proto.Marshal(schema)
-	if err != nil {
-		return err
+	if record.meta.SchemaRevision == math.MaxInt64 {
+		return fmt.Errorf("%w: revision exhausted", ErrConflict)
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET schema_data=$1 WHERE physical_name=$2", data, record.physical)
-	return err
+	record.meta.SchemaRevision++
+	record.wire = schema
+	return c.persistDefinition(ctx, tx, record)
 }
 
 func (c *Client) lockFieldTable(ctx context.Context, tx *sql.Tx, record *collectionRecord) error {
-	return c.lockCollectionTable(ctx, tx, record.physical, "ACCESS EXCLUSIVE")
-}
-
-// This transaction-owned counter survives removal of the highest field ID.
-func (c *Client) lockFieldIDCounter(ctx context.Context, tx *sql.Tx, record *collectionRecord, schema *schemapb.CollectionSchema) (int64, error) {
-	if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(1330072910,pg_catalog.hashtext($1))", c.schema); err != nil {
-		return 0, err
-	}
-	ddl := "CREATE TABLE " + c.relation(fieldIDCatalogName) + " (collection_physical TEXT PRIMARY KEY REFERENCES " + c.relation(catalogName) + " (physical_name) ON DELETE CASCADE,next_id BIGINT NOT NULL)"
-	if _, err := c.ensureMetaTableTx(ctx, tx, c.schema, fieldIDCatalogName, fieldIDCatalogMarker, "field ID catalog ownership marker mismatch", ddl, false); err != nil {
-		return 0, err
-	}
-	max := int64(99)
-	for _, field := range schema.Fields {
-		if field.FieldID > max {
-			max = field.FieldID
-		}
-	}
-	if max >= math.MaxInt64-1 {
-		return 0, fmt.Errorf("%w: field ID exhausted", ErrConflict)
-	}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+c.relation(fieldIDCatalogName)+" WHERE collection_physical=$1)", record.physical).Scan(&exists); err != nil {
-		return 0, err
-	}
-	if !exists {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO "+c.relation(fieldIDCatalogName)+" (collection_physical,next_id) VALUES ($1,$2)", record.physical, max+1); err != nil {
-			return 0, err
-		}
-	}
-	var next int64
-	if err := tx.QueryRowContext(ctx, "SELECT next_id FROM "+c.relation(fieldIDCatalogName)+" WHERE collection_physical=$1 FOR UPDATE", record.physical).Scan(&next); err != nil {
-		return 0, err
-	}
-	if next <= max || next >= math.MaxInt64 {
-		return 0, fmt.Errorf("%w: invalid field ID counter", ErrConflict)
-	}
-	return next, nil
+	_, err := c.lockCollectionTableOID(ctx, tx, record.physical, "ACCESS EXCLUSIVE")
+	return err
 }
 
 func functionReferencesField(schema *schemapb.CollectionSchema, field *schemapb.FieldSchema) bool {

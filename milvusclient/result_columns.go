@@ -117,7 +117,7 @@ func parseCell(field *entity.Field, text string) (any, error) {
 		if err != nil || capacity < 1 || capacity > sparseMaxCapacity {
 			return nil, fmt.Errorf("%w: sparse field capacity", ErrInvalidArgument)
 		}
-		return parseSparseVector(text, int(capacity))
+		return parseSparseJSON(text, int(capacity))
 	case entity.FieldTypeBinaryVector:
 		dim, err := field.GetDim()
 		if err != nil || dim < 8 || dim > maxBinaryVectorDimension {
