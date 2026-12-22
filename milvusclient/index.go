@@ -282,8 +282,12 @@ func (c *Client) applyCollectionIndex(ctx context.Context, tx *sql.Tx, record *c
 // Validate each physical index with the source relation pinned. BM25 also
 // locks and verifies its corpus. Logical exact scans need no SQL index.
 func (c *Client) verifyCollectionIndexes(ctx context.Context, tx *sql.Tx, record *collectionRecord, includeCorpus bool) error {
+	return c.verifyIndexes(ctx, tx, record, record.indexes, includeCorpus)
+}
+
+func (c *Client) verifyIndexes(ctx context.Context, tx *sql.Tx, record *collectionRecord, indexes map[string]indexDefinition, includeCorpus bool) error {
 	locked := false
-	for _, def := range record.indexes {
+	for _, def := range indexes {
 		if def.Physical == "" {
 			continue
 		}

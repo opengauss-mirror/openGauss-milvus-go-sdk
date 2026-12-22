@@ -59,14 +59,17 @@ func (c *Client) ListIndexes(ctx context.Context, option ListIndexOption, callOp
 	}
 	names := []string{}
 	err := c.withCollection(ctx, "ListIndexes", true, req.CollectionName, false, func(tx *sql.Tx, record *collectionRecord) error {
-		if err := c.verifyCollectionIndexes(ctx, tx, record, true); err != nil {
-			return err
-		}
+		selected := make(map[string]indexDefinition)
 		for _, def := range record.indexes {
 			description := &milvuspb.IndexDescription{IndexName: def.Name, FieldName: def.Field, Params: entity.MapKvPairs(def.params())}
 			if option.Matches(description) {
+				selected[def.Field] = def
 				names = append(names, def.Name)
 			}
+		}
+		if err := c.verifyIndexes(ctx, tx, record, selected, true); err != nil {
+			names = nil
+			return err
 		}
 		sort.Strings(names)
 		return nil
@@ -81,11 +84,11 @@ func (c *Client) DescribeIndex(ctx context.Context, option DescribeIndexOption, 
 	}
 	err := c.withCollection(ctx, "DescribeIndex", true, req.CollectionName, false, func(tx *sql.Tx, record *collectionRecord) error {
 		var err error
-		if err := c.verifyCollectionIndexes(ctx, tx, record, true); err != nil {
-			return err
-		}
 		for _, def := range record.indexes {
 			if def.Name == req.IndexName {
+				if err = c.verifyIndexes(ctx, tx, record, map[string]indexDefinition{def.Field: def}, true); err != nil {
+					return err
+				}
 				var count int64
 				if err = c.lockCollectionTable(ctx, tx, record.physical, "ACCESS SHARE"); err != nil {
 					return err

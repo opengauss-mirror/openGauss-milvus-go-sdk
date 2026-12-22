@@ -23,7 +23,60 @@ import (
 	"strings"
 
 	pq "gitcode.com/opengauss/openGauss-connector-go-pq"
+	"github.com/milvus-io/milvus-proto/go-api/v3/schemapb"
 )
+
+// The caller holds ACCESS EXCLUSIVE on this OID until DROP or rollback.
+func verifyCollectionColumns(ctx context.Context, tx *sql.Tx, record *collectionRecord, oid int64) error {
+	type column struct {
+		sqlType string
+		notNull bool
+	}
+	expected := map[string]column{
+		"_og_row_id": {"bigint", true}, "_og_deleted": {"boolean", true},
+		"_og_partition": {"text", true}, "_og_dynamic": {"jsonb", true},
+	}
+	for _, field := range storedSchemaForValidation(record.wire).Fields {
+		if field.IsFunctionOutput {
+			continue
+		}
+		sqlType, err := storageFieldSQL(field, len(record.wire.Functions) != 0)
+		if err != nil {
+			return fmt.Errorf("%w: invalid storage field", ErrConflict)
+		}
+		name := fieldIDColumn(field.FieldID)
+		if field.DataType == schemapb.DataType_SparseFloatVector {
+			expected[name] = column{"jsonb", !field.Nullable}
+			name += "_sparse"
+		}
+		expected[name] = column{strings.TrimPrefix(strings.ToLower(sqlType), "pg_catalog."), !field.Nullable}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT attname,pg_catalog.format_type(atttypid,atttypmod),attnotnull
+ FROM pg_catalog.pg_attribute WHERE attrelid=$1::oid AND attnum>0 AND NOT attisdropped`, oid)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		var actual column
+		if err = rows.Scan(&name, &actual.sqlType, &actual.notNull); err != nil {
+			return err
+		}
+		actual.sqlType = strings.TrimPrefix(strings.ToLower(actual.sqlType), "pg_catalog.")
+		if want, ok := expected[name]; !ok || want != actual {
+			return fmt.Errorf("%w: unexpected collection column %q", ErrConflict, name)
+		}
+		delete(expected, name)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if len(expected) != 0 {
+		return fmt.Errorf("%w: missing collection column", ErrConflict)
+	}
+	return nil
+}
 
 // Logical restores preserve physical names and comments, but assign new OIDs.
 func collectionTableIdentity(physical string) string {

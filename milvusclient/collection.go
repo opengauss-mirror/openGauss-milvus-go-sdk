@@ -376,6 +376,9 @@ func (c *Client) DropCollection(ctx context.Context, option DropCollectionOption
 			if !marker.Valid || marker.String != collectionTableIdentity(record.physical) {
 				return fmt.Errorf("%w: physical collection identity mismatch", ErrConflict)
 			}
+			if err = verifyCollectionColumns(ctx, tx, record, oid); err != nil {
+				return err
+			}
 			if err = c.verifyCollectionIndexes(ctx, tx, record, false); err != nil {
 				return err
 			}

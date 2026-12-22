@@ -114,17 +114,7 @@ func validateSchemaWithFieldRule(p *schemapb.CollectionSchema, validField func(s
 				field.TypeParams = append(field.TypeParams, &commonpb.KeyValuePair{Key: "dim", Value: "1000000000"})
 			}
 		}
-		sqlField := field
-		if bm25.Name != "" {
-			sqlField = proto.Clone(field).(*schemapb.FieldSchema)
-			sqlField.TypeParams = nil
-			for _, pair := range field.TypeParams {
-				if pair.Key != "enable_analyzer" {
-					sqlField.TypeParams = append(sqlField.TypeParams, pair)
-				}
-			}
-		}
-		sqlType, err := fieldSQL(sqlField)
+		sqlType, err := storageFieldSQL(field, bm25.Name != "")
 		if err != nil {
 			return nil, nil, err
 		}
@@ -163,6 +153,20 @@ func validateSchemaWithFieldRule(p *schemapb.CollectionSchema, validField func(s
 	}
 	return entity.NewSchema().ReadProto(p), columns, nil
 }
+func storageFieldSQL(field *schemapb.FieldSchema, bm25 bool) (string, error) {
+	if !bm25 {
+		return fieldSQL(field)
+	}
+	sqlField := proto.Clone(field).(*schemapb.FieldSchema)
+	sqlField.TypeParams = nil
+	for _, pair := range field.TypeParams {
+		if pair.Key != "enable_analyzer" {
+			sqlField.TypeParams = append(sqlField.TypeParams, pair)
+		}
+	}
+	return fieldSQL(sqlField)
+}
+
 func fieldSQL(field *schemapb.FieldSchema) (string, error) {
 	params, err := requestKeyValues(field.TypeParams)
 	if err != nil {

@@ -271,6 +271,28 @@ func collectionDependencyAssertRemoved(t *testing.T, c *Client, name string, sta
 	}
 }
 
+func TestDropCollectionRejectsUnexpectedColumns(t *testing.T) {
+	c := integrationClient(t)
+	ctx := context.Background()
+	const name = "drop_column_drift"
+	state, _ := collectionDependencyAutoCollection(t, c, name)
+	table := c.relation(state.Physical)
+	for _, change := range [][2]string{
+		{"ADD COLUMN extra integer DEFAULT 7", "DROP COLUMN extra"},
+		{"ALTER COLUMN f101 DROP NOT NULL", "ALTER COLUMN f101 SET NOT NULL"},
+		{"ALTER COLUMN f101 TYPE varchar(32)", "ALTER COLUMN f101 TYPE text"},
+	} {
+		_, err := c.db.ExecContext(ctx, "ALTER TABLE "+table+" "+change[0])
+		require.NoError(t, err)
+		require.ErrorIs(t, c.DropCollection(ctx, NewDropCollectionOption(name)), ErrConflict)
+		got, err := collectionDependencySnapshot(ctx, c, name)
+		require.NoError(t, err)
+		require.Equal(t, state.Rows, got.Rows)
+		_, err = c.db.ExecContext(ctx, "ALTER TABLE "+table+" "+change[1])
+		require.NoError(t, err)
+	}
+}
+
 func TestDropCollectionAllowsOwnedSequences(t *testing.T) {
 	c := integrationClient(t)
 	name := "collection_owned_sequences"

@@ -261,6 +261,13 @@ func TestCollectionDropIdentity(t *testing.T) {
 					return collectionRow("r")
 				case strings.HasPrefix(query, "SELECT r.oid::bigint"):
 					return collectionRow(tableOID)
+				case strings.HasPrefix(query, "SELECT attname,pg_catalog.format_type"):
+					require.Equal(t, tableOID, args[0].Value)
+					return &stubSQLRows{cols: []string{"name", "type", "required"}, rows: [][]driver.Value{
+						{"_og_row_id", "bigint", true}, {"_og_deleted", "boolean", true},
+						{"_og_partition", "text", true}, {"_og_dynamic", "jsonb", true},
+						{"f100", "bigint", true}, {"f101", "vector(2)", true},
+					}}, nil
 				case strings.HasPrefix(query, "SELECT pg_catalog.obj_description"):
 					require.Equal(t, tableOID, args[0].Value)
 					if test.table == "unmarked" {

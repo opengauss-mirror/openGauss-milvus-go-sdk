@@ -73,6 +73,30 @@ func TestIndexAndLoadManagement(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestIndexInspectionVerifiesOnlyMatches(t *testing.T) {
+	c := integrationClient(t)
+	ctx := context.Background()
+	const name = "unrelated_index_missing"
+	schema := testSchema().WithField(entity.NewField().WithName("other").WithDataType(entity.FieldTypeFloatVector).WithDim(2))
+	require.NoError(t, c.CreateCollection(ctx, NewCreateCollectionOption(name, schema)))
+	fastCreateCleanup(t, c, name)
+	annTestCreateIndex(t, c, name, index.NewHNSWIndex(entity.L2, 8, 64))
+	ann, _ := annTestReadMetadata(t, c, name)
+	_, err := c.CreateIndex(ctx, NewCreateIndexOption(name, "other", index.NewFlatIndex(entity.L2)).WithIndexName("flat"))
+	require.NoError(t, err)
+	_, err = c.db.ExecContext(ctx, "DROP INDEX "+c.relation(ann.Physical))
+	require.NoError(t, err)
+	got, err := c.ListIndexes(ctx, NewListIndexOption(name).WithFieldName("other"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"flat"}, got)
+	_, err = c.DescribeIndex(ctx, NewDescribeIndexOption(name, "flat"))
+	require.NoError(t, err)
+	_, err = c.ListIndexes(ctx, NewListIndexOption(name))
+	require.ErrorIs(t, err, ErrConflict)
+	_, err = c.DescribeIndex(ctx, NewDescribeIndexOption(name, "nearest"))
+	require.ErrorIs(t, err, ErrConflict)
+}
+
 func TestListIndexesFiltersByField(t *testing.T) {
 	c := integrationClient(t)
 	ctx := context.Background()
