@@ -164,7 +164,7 @@ func compileDeletePredicate(schema *entity.Schema, option DeleteOption, req *mil
 		if isPK {
 			return "(" + pkInPredicate(pk, len(custom.stringIDs)) + ")", args, args, true, false, nil
 		}
-		col := pq.QuoteIdentifier(field.Name)
+		col := pq.QuoteIdentifier(fieldColumn(field))
 		predicate = "(" + col + " IN (" + strings.Join(placeholders, ",") + "))"
 		return predicate, args, nil, false, false, nil
 	}
@@ -199,9 +199,6 @@ func (c *Client) Delete(ctx context.Context, option DeleteOption, callOptions ..
 	}
 	err = c.withCollection(ctx, "Delete", false, req.CollectionName, true, func(tx *sql.Tx, record *collectionRecord) error {
 		var err error
-		if err = c.lockBM25WriteIfNeededTx(ctx, tx, record); err != nil {
-			return err
-		}
 		partitions, err := c.partitionsForMutation(ctx, tx, record, req.PartitionName)
 		if err != nil {
 			return err
@@ -217,7 +214,7 @@ func (c *Client) Delete(ctx context.Context, option DeleteOption, callOptions ..
 		if always {
 			return fmt.Errorf("%w: unconditional delete expression", ErrInvalidArgument)
 		}
-		pk := pq.QuoteIdentifier(pkField.Name)
+		pk := pq.QuoteIdentifier(fieldColumn(pkField))
 		scope, partitionArgs := partitionSQLPredicate(partitions, len(args))
 		args = append(args, partitionArgs...)
 		selected := "SELECT DISTINCT " + pk + " FROM " + c.relation(record.physical) + ` WHERE NOT "_og_deleted" AND (` + scope + ") AND (" + predicate + ")"
@@ -248,11 +245,10 @@ func (c *Client) TruncateCollection(ctx context.Context, option TruncateCollecti
 		return requestErr
 	}
 	return c.withCollection(ctx, "TruncateCollection", false, req.CollectionName, true, func(tx *sql.Tx, record *collectionRecord) error {
-		var err error
-		if err = c.lockBM25WriteIfNeededTx(ctx, tx, record); err != nil {
+		if err := c.lockFieldTable(ctx, tx, record); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM "+c.relation(record.physical))
+		_, err := tx.ExecContext(ctx, "DELETE FROM "+c.relation(record.physical))
 		if err != nil {
 			return err
 		}

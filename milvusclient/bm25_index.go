@@ -23,7 +23,7 @@ import (
 
 func newBM25IndexDefinition(record *collectionRecord, field, name string, params map[string]string) (indexDefinition, bm25FunctionSpec, bm25IndexSpec, error) {
 	zero, noFunction, noSpec := indexDefinition{}, bm25FunctionSpec{}, bm25IndexSpec{}
-	if record == nil || record.collection == nil || record.collection.Schema == nil || !validName(record.physical) || !validFieldReference(field) || !validFieldReference(name) {
+	if record == nil || record.collection == nil || record.collection.Schema == nil || !validPhysicalName(record.physical) || !validFieldReference(field) || !validFieldReference(name) {
 		return zero, noFunction, noSpec, ErrInvalidArgument
 	}
 	function, present, err := collectionBM25Function(record)
@@ -43,6 +43,18 @@ func newBM25IndexDefinition(record *collectionRecord, field, name string, params
 	if err != nil {
 		return zero, noFunction, noSpec, err
 	}
+	if old, ok := record.indexes[field]; ok && spec.RequestedType == "AUTOINDEX" && old.Type == spec.RequestedType && old.Name == name {
+		fn, stored, err := storedBM25Index(record, old)
+		if err != nil {
+			return zero, noFunction, noSpec, err
+		}
+		for key, value := range stored.BuildParams {
+			if _, explicit := params[key]; explicit && spec.BuildParams[key] != value {
+				return zero, noFunction, noSpec, fmt.Errorf("%w: BM25 %s differs from existing index", ErrConflict, key)
+			}
+		}
+		return old, fn, stored, nil
+	}
 	definition := indexDefinition{Name: name, Field: field, Type: spec.RequestedType, Metric: spec.Metric, Execution: spec.ExecutionType,
 		Physical: physicalBM25IndexName(record.physical, name), BuildParams: canonicalBM25BuildParams(spec.BuildParams)}
 	// Use one canonical replay shape for creation, duplicate validation, writes
@@ -61,7 +73,7 @@ func storedBM25Index(record *collectionRecord, definition indexDefinition) (bm25
 		return bm25FunctionSpec{}, bm25IndexSpec{}, fmt.Errorf("%w: stored BM25 index definition", ErrConflict)
 	}
 	function, present, err := collectionBM25Function(record)
-	if err != nil || !present || !function.EnableAnalyzer || !validName(record.physical) || !validFieldReference(definition.Name) || definition.Field != function.OutputField || !isBM25GeneratedField(record.collection.Schema, definition.Field) || definition.Metric != "BM25" || definition.Execution != "BM25" || (definition.Type != "SPARSE_INVERTED_INDEX" && definition.Type != "AUTOINDEX") || definition.Physical != physicalBM25IndexName(record.physical, definition.Name) {
+	if err != nil || !present || !function.EnableAnalyzer || !validPhysicalName(record.physical) || !validFieldReference(definition.Name) || definition.Field != function.OutputField || !isBM25GeneratedField(record.collection.Schema, definition.Field) || definition.Metric != "BM25" || definition.Execution != "BM25" || (definition.Type != "SPARSE_INVERTED_INDEX" && definition.Type != "AUTOINDEX") || definition.Physical != physicalBM25IndexName(record.physical, definition.Name) {
 		return bad()
 	}
 	field := schemaField(record.collection.Schema, definition.Field)

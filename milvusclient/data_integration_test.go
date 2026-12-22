@@ -128,12 +128,12 @@ func TestFillfactorAndLargeBatchWriteRollback(t *testing.T) {
 	require.Equal(t, size, updated.IDs.Len())
 
 	var active, all int
-	query := "SELECT count(CASE WHEN NOT \"_og_deleted\" AND label='批量中文' THEN 1 END), count(*) FROM " + c.relation(physical)
+	query := "SELECT count(CASE WHEN NOT \"_og_deleted\" AND f101='批量中文' THEN 1 END), count(*) FROM " + c.relation(physical)
 	require.NoError(t, c.db.QueryRowContext(ctx, query).Scan(&active, &all))
 	require.Equal(t, size, active)
 	require.Equal(t, 2*size, all)
 
-	_, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+" ADD CHECK (label<>'rejected')")
+	_, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+" ADD CHECK (f101<>'rejected')")
 	require.NoError(t, err)
 	labels[size-1] = "rejected"
 	invalid := NewColumnBasedInsertOption(name, column.NewColumnInt64("id", ids), column.NewColumnVarChar("label", labels), column.NewColumnFloatVector("vector", 2, vectors))
@@ -174,7 +174,7 @@ func TestEmptyVarcharRoundTrip(t *testing.T) {
 		require.NoError(t, err, name)
 		require.Equal(t, int64(2), upserted.UpsertCount, name)
 		var label sql.NullString
-		require.NoError(t, c.db.QueryRowContext(ctx, "SELECT label FROM "+c.relation(physical)+` WHERE id=2 AND NOT "_og_deleted"`).Scan(&label), name)
+		require.NoError(t, c.db.QueryRowContext(ctx, "SELECT f101 FROM "+c.relation(physical)+` WHERE f100=2 AND NOT "_og_deleted"`).Scan(&label), name)
 		require.True(t, label.Valid, "%s: empty VARCHAR became NULL", name)
 		require.Equal(t, "", label.String, name)
 	}
@@ -230,9 +230,9 @@ func TestLargeBatchEmptyVarcharDynamicAndPartition(t *testing.T) {
 	physical := collectionPhysicalName(t, c, name)
 	var emptyLabels, emptyOptLabels, nullOptLabels int
 	require.NoError(t, c.db.QueryRowContext(ctx, `SELECT
-		count(CASE WHEN NOT "_og_deleted" AND label IS NOT NULL AND label = '' THEN 1 END),
-		count(CASE WHEN NOT "_og_deleted" AND opt_label IS NOT NULL AND opt_label = '' THEN 1 END),
-		count(CASE WHEN NOT "_og_deleted" AND opt_label IS NULL THEN 1 END)
+		count(CASE WHEN NOT "_og_deleted" AND f101 IS NOT NULL AND f101 = '' THEN 1 END),
+		count(CASE WHEN NOT "_og_deleted" AND f102 IS NOT NULL AND f102 = '' THEN 1 END),
+		count(CASE WHEN NOT "_og_deleted" AND f102 IS NULL THEN 1 END)
 		FROM `+c.relation(physical)+` WHERE "_og_partition"='p1'`).Scan(&emptyLabels, &emptyOptLabels, &nullOptLabels))
 	require.Equal(t, batchSize/2, emptyLabels)
 	require.Equal(t, (batchSize+2)/3, emptyOptLabels)

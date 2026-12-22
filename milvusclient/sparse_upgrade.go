@@ -29,6 +29,7 @@ import (
 	"github.com/milvus-io/milvus-proto/go-api/v3/commonpb"
 	"github.com/milvus-io/milvus/client/v3/entity"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // SparseFieldUpgradeOptions selects an ordinary sparse field and its desired
@@ -78,10 +79,7 @@ func (c *Client) UpgradeSparseField(ctx context.Context, options SparseFieldUpgr
 		if field.DataType != entity.FieldTypeSparseVector || isBM25GeneratedField(record.collection.Schema, field.Name) {
 			return fmt.Errorf("%w: upgrade requires an ordinary sparse field", ErrUnsupported)
 		}
-		wire, err := c.readFieldSchema(ctx, tx, record)
-		if err != nil {
-			return err
-		}
+		wire := proto.CloneOf(record.wire)
 		var dimParam *commonpb.KeyValuePair
 		for _, storedField := range wire.Fields {
 			if storedField.GetName() != field.Name {
@@ -107,7 +105,10 @@ func (c *Client) UpgradeSparseField(ctx context.Context, options SparseFieldUpgr
 		if err != nil {
 			return err
 		}
-		columnNumber, err := sparseUpgradeColumn(ctx, tx, oid, field.Name, old)
+		if err = verifyCollectionColumns(ctx, tx, record, oid); err != nil {
+			return err
+		}
+		columnNumber, err := sparseUpgradeColumn(ctx, tx, oid, searchColumn(field), old)
 		if err != nil {
 			return err
 		}
@@ -149,14 +150,14 @@ func (c *Client) UpgradeSparseField(ctx context.Context, options SparseFieldUpgr
 		if err = validateManagedFieldSchema(wire); err != nil {
 			return err
 		}
-		column := pq.QuoteIdentifier(field.Name)
+		column := pq.QuoteIdentifier(searchColumn(field))
 		sqlType := "pg_catalog.sparsevec(" + capacity + ")"
 		statement := "ALTER TABLE " + table + " ALTER COLUMN " + column + " TYPE " + sqlType +
 			" USING pg_catalog.regexp_replace(" + column + "::text, '/[0-9]+$', '/" + capacity + "')::" + sqlType
 		if _, err = tx.ExecContext(ctx, statement); err != nil {
 			return err
 		}
-		if _, err = sparseUpgradeColumn(ctx, tx, oid, field.Name, options.Dimension); err != nil {
+		if _, err = sparseUpgradeColumn(ctx, tx, oid, searchColumn(field), options.Dimension); err != nil {
 			return err
 		}
 		var rowCount int64

@@ -32,7 +32,7 @@ func TestBM25SchemaHasLogicalGeneratedOutputWithoutSQLColumn(t *testing.T) {
 	require.NoError(t, err)
 	require.Falsef(t, len(schema.Functions) != 1 || schemaField(schema, "sparse") == nil || !proto.Equal(before, wire), "%v %v", "function schema was lost or the caller's wire mutated", schema)
 	ddl := strings.Join(definitions, ",")
-	require.Falsef(t, strings.Contains(ddl, `"sparse"`) || !strings.Contains(ddl, `"text" TEXT`), "%v %v", "generated sparse must not be stored as a writable column", ddl)
+	require.Falsef(t, strings.Contains(ddl, `"f102"`) || !strings.Contains(ddl, `"f101" TEXT`), "%v %v", "generated sparse must not be stored as a writable column", ddl)
 }
 
 func TestBM25ProjectionOmitsGeneratedOutputAndRejectsExplicitRead(t *testing.T) {

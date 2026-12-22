@@ -353,7 +353,8 @@ func (c *compiler) build(input *node, hint *entity.Field) (compiled, error) {
 		if kind == "unsupported" {
 			return compiled{}, fmt.Errorf("%w: field type", ErrUnsupported)
 		}
-		return compiled{sql: pq.QuoteIdentifier(n.text), kind: kind, field: field, hasField: true}, nil
+		column := "f" + strconv.FormatInt(field.ID, 10)
+		return compiled{sql: pq.QuoteIdentifier(column), kind: kind, field: field, hasField: true}, nil
 	case "string", "number", "bool", "null":
 		return c.literal(n, hint)
 	case "unary":

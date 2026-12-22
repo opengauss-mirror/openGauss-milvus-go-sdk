@@ -33,6 +33,7 @@ const (
 )
 
 type annIndexSpec struct {
+	FieldID                                         int64
 	FieldName, RequestedType, ExecutionType, Metric string
 	FieldType                                       entity.FieldType
 	Dimension                                       int
@@ -50,6 +51,12 @@ type annSearchSpec struct {
 
 // parseANNIndexSpec consumes the flat KV shape emitted by official Go index
 // constructors. Existing FLAT/BIN_FLAT handling stays outside this helper.
+func (s annIndexSpec) halfExpression() bool {
+	return s.FieldType == entity.FieldTypeFloat16Vector && s.ExecutionType == "HNSW" && s.Dimension > annDenseDimensionLimit && s.Dimension <= 4000
+}
+
+func (s annIndexSpec) halfCast() string { return fmt.Sprintf("::pg_catalog.halfvec(%d)", s.Dimension) }
+
 func parseANNIndexSpec(field *entity.Field, params map[string]string) (annIndexSpec, error) {
 	zero := annIndexSpec{}
 	if field == nil || !validFieldReference(field.Name) || params["index_type"] == "" || params["metric_type"] == "" {
@@ -79,7 +86,7 @@ func parseANNIndexSpec(field *entity.Field, params map[string]string) (annIndexS
 		return zero, fmt.Errorf("%w: ANN field dimension", ErrInvalidArgument)
 	}
 	spec := annIndexSpec{
-		FieldName: field.Name, FieldType: field.DataType, Dimension: int(dim),
+		FieldName: field.Name, FieldID: field.ID, FieldType: field.DataType, Dimension: int(dim),
 		RequestedType: params["index_type"], Metric: params["metric_type"],
 		RequestParams: map[string]string{}, BuildParams: map[string]int{}, SQLParams: map[string]int{},
 	}
@@ -115,10 +122,13 @@ func parseANNIndexSpec(field *entity.Field, params map[string]string) (annIndexS
 		if spec.Metric != "L2" && spec.Metric != "IP" && spec.Metric != "COSINE" {
 			return zero, fmt.Errorf("%w: dense ANN metric", ErrUnsupported)
 		}
-		if dim > annDenseDimensionLimit {
+		if dim > annDenseDimensionLimit && !spec.halfExpression() {
 			return zero, fmt.Errorf("%w: historical target dense ANN dimension capacity", ErrUnsupported)
 		}
 		spec.SQLOpClass = map[string]string{"L2": "vector_l2_ops", "IP": "vector_ip_ops", "COSINE": "vector_cosine_ops"}[spec.Metric]
+		if spec.halfExpression() {
+			spec.SQLOpClass = "halfvec" + spec.SQLOpClass[len("vector"):]
+		}
 	} else if class == "binary" {
 		// This target has bit_hamming_ops for ivfflat, but lacks its Jaccard
 		// counterpart. Do not infer support from the separate HNSW opclasses.
@@ -149,12 +159,8 @@ func parseANNIndexSpec(field *entity.Field, params map[string]string) (annIndexS
 	}
 	if spec.ExecutionType == "SPARSE_EXACT" {
 		if ratio, ok := spec.RequestParams["drop_ratio_build"]; ok {
-			number, err := strconv.ParseFloat(ratio, 64)
-			if err != nil || math.IsNaN(number) || math.IsInf(number, 0) || number < 0 || number >= 1 {
-				return zero, fmt.Errorf("%w: sparse AUTO drop_ratio_build", ErrInvalidArgument)
-			}
-			if number != 0 {
-				return zero, fmt.Errorf("%w: sparse AUTO requires zero drop_ratio_build", ErrUnsupported)
+			if err := parseSparseBuildRatio(ratio); err != nil {
+				return zero, err
 			}
 		}
 		spec.Degraded = true

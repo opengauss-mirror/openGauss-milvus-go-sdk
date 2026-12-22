@@ -11,7 +11,7 @@
 | 字段 | 默认值与说明 |
 | --- | --- |
 | `DSN` | **必填**；openGauss Go 驱动连接字符串，支持 SHA256 认证、TLS 与多地址配置。 |
-| `Schema` | 默认 `"milvus_go"`；独立于 DSN 中的物理数据库 `dbname`，请使用本 SDK 专用的 SQL Schema。 |
+| `Schema` | 默认 `"milvus"`；独立于 DSN 中的物理数据库 `dbname`，请使用本 SDK 专用的 SQL Schema。 |
 | `MaxOpenConns` | 默认 `16`；连接池最大打开连接数（正整数）。 |
 | `MaxIdleConns` | 默认 `0`（不保留空闲连接）；范围 `0` ～ `MaxOpenConns`。高并发复用场景建议显式设置。 |
 | `ConnMaxLifetime` | 默认 `0`（不限制连接存活时间）；不能为负数。 |
@@ -77,7 +77,7 @@ func main() {
 	dsn := "host=db.example.internal port=5432 dbname=app_db user=app_user sslmode=verify-full sslrootcert=/path/to/ca.crt"
 	client, err := milvusclient.New(ctx, &milvusclient.ClientConfig{
 		DSN:    dsn,
-		Schema: "milvus_go",
+		Schema: "milvus",
 	})
 	if err != nil {
 		log.Fatal(err)

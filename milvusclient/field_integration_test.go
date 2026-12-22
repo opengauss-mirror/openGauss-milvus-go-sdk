@@ -21,7 +21,7 @@ import (
 	"context"
 	"errors"
 	"github.com/stretchr/testify/require"
-	"strconv"
+
 	"strings"
 	"testing"
 
@@ -76,7 +76,7 @@ func TestFieldManagementBackfillsAllHistoryAndKeepsIDs(t *testing.T) {
 		require.NoError(t, c.AddCollectionField(ctx, official.NewAddCollectionFieldOption(name, field)))
 	}
 	var all, deleted int
-	query := "SELECT count(*),sum(CASE WHEN \"_og_deleted\" THEN 1 ELSE 0 END) FROM " + c.relation(physical) + " WHERE fallback=$1 AND optional IS NULL AND payload IS NULL AND tags IS NULL"
+	query := "SELECT count(*),sum(CASE WHEN \"_og_deleted\" THEN 1 ELSE 0 END) FROM " + c.relation(physical) + " WHERE f103=$1 AND f104 IS NULL AND f105 IS NULL AND f106 IS NULL"
 	if err := c.db.QueryRowContext(ctx, query, "默认").Scan(&all, &deleted); err != nil || all != 2 || deleted != 1 {
 		t.Fatal("history backfill", all, deleted, err)
 	}
@@ -133,9 +133,9 @@ func TestFieldMetadataSQLFailureRollsBackDDLAndCounter(t *testing.T) {
 	name := "field_rollback"
 	physical := newFieldCollection(t, c, name, false)
 	var original []byte
-	require.NoError(t, c.db.QueryRowContext(ctx, "SELECT schema_data FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&original))
+	require.NoError(t, c.db.QueryRowContext(ctx, "SELECT definition FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&original))
 	guard := "field_metadata_guard"
-	ddl := "ALTER TABLE " + c.relation(catalogName) + " ADD CONSTRAINT " + pq.QuoteIdentifier(guard) + " CHECK (name <> '" + name + "' OR octet_length(schema_data) = " + strconv.Itoa(len(original)) + ")"
+	ddl := "ALTER TABLE " + c.relation(catalogName) + " ADD CONSTRAINT " + pq.QuoteIdentifier(guard) + " CHECK (name <> '" + name + "' OR definition = " + pq.QuoteLiteral(string(original)) + ")"
 	if _, err := c.db.ExecContext(ctx, ddl); err != nil {
 		t.Fatal(err)
 	}
@@ -147,11 +147,11 @@ func TestFieldMetadataSQLFailureRollsBackDDLAndCounter(t *testing.T) {
 	var sqlErr *Error
 	require.Falsef(t, !errors.As(err, &sqlErr) || sqlErr.SQLState() != "23514", "%v %v", "metadata write must fail after DDL", err)
 	var columns int
-	if err = c.db.QueryRowContext(ctx, "SELECT count(*) FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2 AND column_name='rejected'", c.schema, physical).Scan(&columns); err != nil || columns != 0 {
+	if err = c.db.QueryRowContext(ctx, "SELECT count(*) FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2 AND column_name='f103'", c.schema, physical).Scan(&columns); err != nil || columns != 0 {
 		t.Fatal("column survived rollback", columns, err)
 	}
 	var actual []byte
-	if err = c.db.QueryRowContext(ctx, "SELECT schema_data FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&actual); err != nil || string(actual) != string(original) {
+	if err = c.db.QueryRowContext(ctx, "SELECT definition FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&actual); err != nil || string(actual) != string(original) {
 		t.Fatal("schema survived rollback", err)
 	}
 	if _, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(catalogName)+" DROP CONSTRAINT "+pq.QuoteIdentifier(guard)); err != nil {
@@ -162,15 +162,15 @@ func TestFieldMetadataSQLFailureRollsBackDDLAndCounter(t *testing.T) {
 	coll, err := c.DescribeCollection(ctx, official.NewDescribeCollectionOption(name))
 	require.Falsef(t, err != nil || schemaField(coll.Schema, "rejected").ID != 103, "%v %v %v", "counter changed during rollback", coll, err)
 	// Reject the final metadata update after a successful physical DROP as well.
-	err = c.db.QueryRowContext(ctx, "SELECT schema_data FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&original)
+	err = c.db.QueryRowContext(ctx, "SELECT definition FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&original)
 	require.NoError(t, err)
-	ddl = "ALTER TABLE " + c.relation(catalogName) + " ADD CONSTRAINT " + pq.QuoteIdentifier(guard) + " CHECK (name <> '" + name + "' OR octet_length(schema_data) = " + strconv.Itoa(len(original)) + ")"
+	ddl = "ALTER TABLE " + c.relation(catalogName) + " ADD CONSTRAINT " + pq.QuoteIdentifier(guard) + " CHECK (name <> '" + name + "' OR definition = " + pq.QuoteLiteral(string(original)) + ")"
 	if _, err = c.db.ExecContext(ctx, ddl); err != nil {
 		t.Fatal(err)
 	}
 	err = c.DropCollectionField(ctx, official.NewDropCollectionFieldOption(name, "rejected"))
 	require.Falsef(t, !errors.As(err, &sqlErr) || sqlErr.SQLState() != "23514", "%v %v", "drop metadata failure", err)
-	if err = c.db.QueryRowContext(ctx, "SELECT count(*) FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2 AND column_name='rejected'", c.schema, physical).Scan(&columns); err != nil || columns != 1 {
+	if err = c.db.QueryRowContext(ctx, "SELECT count(*) FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2 AND column_name='f103'", c.schema, physical).Scan(&columns); err != nil || columns != 1 {
 		t.Fatal("drop DDL not rolled back", columns, err)
 	}
 	err = c.AlterCollectionFieldProperty(ctx, official.NewAlterCollectionFieldPropertiesOption(name, "label").WithProperty("max_length", 128))
@@ -185,7 +185,7 @@ func TestFieldDropProtectsExternalViewAndIndex(t *testing.T) {
 	name := "field_dependents"
 	physical := newFieldCollection(t, c, name, false)
 	view := c.relation("field_external_view")
-	if _, err := c.db.ExecContext(ctx, "CREATE VIEW "+view+" AS SELECT label FROM "+c.relation(physical)); err != nil {
+	if _, err := c.db.ExecContext(ctx, "CREATE VIEW "+view+" AS SELECT f101 FROM "+c.relation(physical)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = c.db.ExecContext(ctx, "DROP VIEW IF EXISTS "+view) })
@@ -200,7 +200,7 @@ func TestFieldDropProtectsExternalViewAndIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	idxName := "field_external_index"
-	if _, err := c.db.ExecContext(ctx, "CREATE INDEX "+pq.QuoteIdentifier(idxName)+" ON "+c.relation(physical)+" (label)"); err != nil {
+	if _, err := c.db.ExecContext(ctx, "CREATE INDEX "+pq.QuoteIdentifier(idxName)+" ON "+c.relation(physical)+" (f101)"); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.DropCollectionField(ctx, official.NewDropCollectionFieldOption(name, "label")); !errors.Is(err, ErrConflict) {
@@ -268,17 +268,17 @@ func TestFieldIDCatalogOwnership(t *testing.T) {
 	newFieldCollection(t, c, name, false)
 	field := entity.NewField().WithName("first").WithDataType(entity.FieldTypeInt64).WithNullable(true)
 	require.NoError(t, c.AddCollectionField(ctx, official.NewAddCollectionFieldOption(name, field)))
-	if _, err := c.db.ExecContext(ctx, "COMMENT ON TABLE "+c.relation(fieldIDCatalogName)+" IS 'foreign-table'"); err != nil {
+	if _, err := c.db.ExecContext(ctx, "COMMENT ON TABLE "+c.relation(catalogName)+" IS 'foreign-table'"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = c.db.ExecContext(ctx, "COMMENT ON TABLE "+c.relation(fieldIDCatalogName)+" IS '"+fieldIDCatalogMarker+"'")
+		_, _ = c.db.ExecContext(ctx, "COMMENT ON TABLE "+c.relation(catalogName)+" IS '"+catalogMarker+"'")
 	})
 	field = entity.NewField().WithName("second").WithDataType(entity.FieldTypeInt64).WithNullable(true)
 	if err := c.AddCollectionField(ctx, official.NewAddCollectionFieldOption(name, field)); !errors.Is(err, ErrConflict) {
 		t.Fatal("foreign ID catalog accepted", err)
 	}
-	if _, err := c.db.ExecContext(ctx, "COMMENT ON TABLE "+c.relation(fieldIDCatalogName)+" IS '"+fieldIDCatalogMarker+"'"); err != nil {
+	if _, err := c.db.ExecContext(ctx, "COMMENT ON TABLE "+c.relation(catalogName)+" IS '"+catalogMarker+"'"); err != nil {
 		t.Fatal(err)
 	}
 }

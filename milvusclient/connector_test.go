@@ -31,6 +31,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -615,7 +616,12 @@ func TestServerVersionCancellationReleasesConnections(t *testing.T) {
 				cancel()
 			}
 			require.ErrorIs(t, awaitPeerError(t, result, time.Second), want)
-			require.NoError(t, awaitPeerError(t, closed, time.Second))
+			// Cancelling before the client consumes the partial row may close
+			// TCP with RST instead of FIN. Both prove the peer was released.
+			closeErr := awaitPeerError(t, closed, time.Second)
+			if !option.partialRow || !errors.Is(closeErr, syscall.ECONNRESET) {
+				require.NoError(t, closeErr)
+			}
 			if scenario == "cancel EOF" {
 				awaitPeerSignal(t, option.cancelSeen, time.Second)
 				select {

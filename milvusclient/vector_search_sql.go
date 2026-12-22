@@ -60,7 +60,7 @@ func vectorSearchWindowSQL(relation string, fields []*entity.Field, vectorName, 
 		columns[i] = fmt.Sprintf("_og_col%d", i)
 		nearestProjection[i] = textProjectionField(field) + " AS " + columns[i]
 	}
-	pk := pq.QuoteIdentifier(fields[0].Name)
+	pk := pq.QuoteIdentifier(fieldColumn(fields[0]))
 	order := `"_og_raw" ASC`
 	if !physicalANN {
 		order += `,"_og_row_id" DESC`

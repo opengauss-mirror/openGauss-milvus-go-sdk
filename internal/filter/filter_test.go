@@ -24,13 +24,17 @@ import (
 )
 
 func schema() *entity.Schema {
-	return entity.NewSchema().WithField(entity.NewField().WithName("id").WithIsPrimaryKey(true).WithDataType(entity.FieldTypeInt64)).WithField(entity.NewField().WithName("age").WithDataType(entity.FieldTypeInt16)).WithField(entity.NewField().WithName("label").WithDataType(entity.FieldTypeVarChar).WithMaxLength(64)).WithField(entity.NewField().WithName("active").WithDataType(entity.FieldTypeBool))
+	result := entity.NewSchema().WithField(entity.NewField().WithName("id").WithIsPrimaryKey(true).WithDataType(entity.FieldTypeInt64)).WithField(entity.NewField().WithName("age").WithDataType(entity.FieldTypeInt16)).WithField(entity.NewField().WithName("label").WithDataType(entity.FieldTypeVarChar).WithMaxLength(64)).WithField(entity.NewField().WithName("active").WithDataType(entity.FieldTypeBool))
+	for i, f := range result.Fields {
+		f.ID = int64(100 + i)
+	}
+	return result
 }
 func TestCompiledFilterBindsValues(t *testing.T) {
 	expression := `(age >= 18 and active == true) or label like "中文%"`
 	sql, args, err := Compile(schema(), expression, nil)
 	require.NoError(t, err)
-	require.Falsef(t, len(args) != 3 || strings.Contains(sql, "中文") || !strings.Contains(sql, `"age"`), "%v %v", sql, args)
+	require.Falsef(t, len(args) != 3 || strings.Contains(sql, "中文") || !strings.Contains(sql, `"f101"`), "%v %v", sql, args)
 	sql, args, err = Compile(schema(), `label == "x'); DROP TABLE victims; --"`, nil)
 	require.NoError(t, err)
 	if strings.Contains(sql, "DROP") || len(args) != 1 || args[0] != `x'); DROP TABLE victims; --` {
@@ -64,10 +68,13 @@ func TestUnicodeAndLegacyFieldIdentifiers(t *testing.T) {
 		WithField(entity.NewField().WithName("数量_2").WithDataType(entity.FieldTypeInt64)).
 		WithField(entity.NewField().WithName("_legacy").WithDataType(entity.FieldTypeInt64))
 
+	for i, f := range unicodeSchema.Fields {
+		f.ID = int64(100 + i)
+	}
 	sql, args, err := Compile(unicodeSchema, `标题_1 == "测试" and 数量_2 >= 10 and _legacy != 0`, nil)
 	require.NoError(t, err)
-	require.Contains(t, sql, `"标题_1"`)
-	require.Contains(t, sql, `"数量_2"`)
-	require.Contains(t, sql, `"_legacy"`)
+	require.Contains(t, sql, `"f101"`)
+	require.Contains(t, sql, `"f102"`)
+	require.Contains(t, sql, `"f103"`)
 	require.Equal(t, []any{"测试", int64(10), int64(0)}, args)
 }

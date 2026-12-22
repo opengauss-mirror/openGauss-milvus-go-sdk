@@ -192,7 +192,7 @@ func (c *Client) QueryIterator(ctx context.Context, option QueryIteratorOption, 
 		args = append(args, partitionArgs...)
 		args = append(args, params.limit)
 		predicate := "(" + filter + ") AND (" + partitionFilter + ")"
-		query := queryIteratorStatement(c.relation(record.physical), fields, pq.QuoteIdentifier(pk.Name), predicate) + " LIMIT $" + strconv.Itoa(len(args))
+		query := queryIteratorStatement(c.relation(record.physical), fields, pq.QuoteIdentifier(fieldColumn(pk)), predicate) + " LIMIT $" + strconv.Itoa(len(args))
 		rows, err := tx.QueryContext(ctx, query, args...)
 		if err != nil {
 			return err

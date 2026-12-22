@@ -246,7 +246,7 @@ func groupedVectorSearchStatement(relation string, fields []*entity.Field, vecto
 	ordering := `"_og_score" ` + direction + `,"_og_row_id" ASC`
 	source := `SELECT *,` + score + ` AS "_og_score" FROM ` + relation + ` WHERE NOT "_og_deleted" AND ` + pq.QuoteIdentifier(vectorName) + ` IS NOT NULL AND (` + filter + `)`
 	keys := `SELECT *,ROW_NUMBER() OVER (PARTITION BY ` + pq.QuoteIdentifier(primaryName) + ` ORDER BY ` + ordering + `) AS "_og_key_rank" FROM (` + source + `) AS "_og_group_source"`
-	groups := `SELECT *,ROW_NUMBER() OVER (PARTITION BY ` + pq.QuoteIdentifier(group.field.Name) + ` ORDER BY ` + ordering + `) AS "_og_group_rank" FROM (` + keys + `) AS "_og_keys" WHERE "_og_key_rank"=1`
+	groups := `SELECT *,ROW_NUMBER() OVER (PARTITION BY ` + pq.QuoteIdentifier(fieldColumn(group.field)) + ` ORDER BY ` + ordering + `) AS "_og_group_rank" FROM (` + keys + `) AS "_og_keys" WHERE "_og_key_rank"=1`
 	query := `SELECT ` + textProjection(fields) + `,"_og_score" FROM (` + groups + `) AS "_og_groups" WHERE "_og_group_rank"=1 ORDER BY ` + ordering + fmt.Sprintf(" LIMIT $%d OFFSET $%d", limitPosition, limitPosition+1)
 	return query, nil
 }

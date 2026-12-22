@@ -230,7 +230,7 @@ func TestFloatArrayTemplateNormalizesToStoredWidth(t *testing.T) {
 func TestIntegerDivisionAndJSONNullGuards(t *testing.T) {
 	sql, _, err := Compile(schema(), `age / 4 == 7`, nil)
 	require.NoError(t, err)
-	require.Contains(t, sql, `pg_catalog.div(("age")::numeric,($1)::numeric)::bigint`)
+	require.Contains(t, sql, `pg_catalog.div(("f101")::numeric,($1)::numeric)::bigint`)
 	sql, _, err = Compile(compoundSchema(), `document["key"] is null`, nil)
 	require.Falsef(t, err != nil || !strings.Contains(sql, "'null'::jsonb"), "%v %v", sql, err)
 }
@@ -246,7 +246,7 @@ func TestLargeIntegerDivisionFilters(t *testing.T) {
 			values := map[string]any{"n": n, "d": d, "q": q}
 			sql, args, err := Compile(schema(), expr, values)
 			require.NoError(t, err)
-			require.Contains(t, sql, `pg_catalog.div(("id")::numeric,($2)::numeric)::bigint`)
+			require.Contains(t, sql, `pg_catalog.div(("f100")::numeric,($2)::numeric)::bigint`)
 			require.NotContains(t, sql, "trunc(")
 			require.Equal(t, []any{n, d, q}, args)
 

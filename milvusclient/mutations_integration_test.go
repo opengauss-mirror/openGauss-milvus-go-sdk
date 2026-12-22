@@ -88,7 +88,7 @@ func TestMutationSQLFailureRestoresRows(t *testing.T) {
 	if _, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+" DROP CONSTRAINT prevent_delete"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` ADD CONSTRAINT reject_label CHECK (label <> 'reject')`); err != nil {
+	if _, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` ADD CONSTRAINT reject_label CHECK (f101 <> 'reject')`); err != nil {
 		t.Fatal(err)
 	}
 	_, err = c.Upsert(ctx, official.NewColumnBasedInsertOption(name).WithInt64Column("id", []int64{1}).WithVarcharColumn("label", []string{"reject"}).WithFloatVectorColumn("vector", 2, [][]float32{{3, 0}}))

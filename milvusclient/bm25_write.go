@@ -20,17 +20,6 @@ import (
 	"database/sql"
 )
 
-func (c *Client) lockBM25WriteIfNeededTx(ctx context.Context, tx *sql.Tx, record *collectionRecord) error {
-	_, present, err := collectionBM25Function(record)
-	if err != nil {
-		return err
-	}
-	if !present {
-		return c.lockCollectionTable(ctx, tx, record.physical, "ACCESS SHARE")
-	}
-	return c.lockBM25SourceTx(ctx, tx, record, true, 0)
-}
-
 func (c *Client) refreshBM25IfIndexedTx(ctx context.Context, tx *sql.Tx, record *collectionRecord) error {
 	function, present, err := collectionBM25Function(record)
 	if err != nil || !present {

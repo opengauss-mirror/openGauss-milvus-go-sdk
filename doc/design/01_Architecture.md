@@ -51,26 +51,14 @@
 
 ## 4. 数据模型
 
-目录表位于专用 SQL Schema 中，表结构与对象约束如下：
+目录、物理列、向量编码、索引、归属注释和锁顺序遵循[底层存储设计规范](../developer/Shared_Storage.md)。主表固定包含 `_og_row_id`、`_og_deleted`、`_og_partition` 和 `_og_dynamic`。业务字段按字段 ID 映射为 `f<ID>`，动态字段开关由集合定义控制。
 
-```sql
-CREATE TABLE collections (
-    name TEXT PRIMARY KEY,
-    physical_name TEXT NOT NULL UNIQUE,
-    schema_data BYTEA NOT NULL,
-    loaded BOOLEAN NOT NULL DEFAULT FALSE,
-    indexes TEXT NOT NULL DEFAULT '{}',
-    consistency_level INTEGER NOT NULL DEFAULT 2
-);
-```
-
-- 物理表包含内部行标识列 `_og_row_id`、逻辑删除标记 `_og_deleted`、分区列 `_og_partition`、可选动态字段列 `_og_dynamic` 及各声明业务列。
 - 目录记录与物理表在同一事务内创建与销毁，建表时写入轻量受管注释，并在多阶段建表与 `AnalyzeCollection` 中校验物理表 OID，防止并发误操作。
 
 | 对象 | 核心字段与约束 | 生命周期 |
 | --- | --- | --- |
 | `ClientConfig` | `DSN` 必填；`Schema` 为专用命名空间；连接池参数非负、`UpsertFillfactor` 范围 `50～100` | `New` 校验，持有至 `Close` |
-| `collection` | `name` 逻辑名非空；`physical_name` 唯一；`schema_data` 为官方 Schema protobuf | 与物理表同事务 |
+| `collection` | `name` 逻辑名非空；`physical_name` 唯一；`definition` 保存官方 Schema 的 Base64 Protobuf 和 SQL 元数据 | 与物理表同事务 |
 | `ResultSet` | `ResultCount`、`IDs`、`Fields`、`Scores`、`Err`；每次调用独立分配 | 调用返回即独立 |
 
 ## 5. 系统上下文与核心交互
@@ -126,7 +114,7 @@ sequenceDiagram
 ### 6.3 向量编码与距离算子映射
 - **低精度向量（FP16 / BF16）**：在数据库中以扩展后的 `float32` 存入 `pg_catalog.vector`，Schema 保留原始逻辑类型，读写阶段严格校验 16 位精确恢复与有限性。
 - **二进制向量（BinaryVector）**：以固定位宽 `pg_catalog.bit(dim)` 存储（MSB-first），分别映射 `<~>`（HAMMING）与 `<%>`（JACCARD，全零向量通过 `CASE` 规范为距离 `0`）。
-- **稀疏向量（SparseVector）**：以 `pg_catalog.sparsevec(dim)` 存储（零基坐标转一基文本），默认持久化容量 `1000000000`，使用负内积算子 `<#>` 取负排序。
+- **稀疏向量（SparseVector）**：JSONB 保存零基原始坐标及显式零，检索使用 `pg_catalog.sparsevec(dim)`（零基坐标转一基文本），默认持久化容量 `1000000000`，使用负内积算子 `<#>` 取负排序。
 - **距离排序统一**：SQL 算子距离按原始值升序以支持物理索引扫描（L2 取平方、IP 取反、COSINE 转为 `1 - distance`），返回前再还原为 Milvus 逻辑分数方向。
 
 ### 6.4 物理 ANN 索引与事务设置

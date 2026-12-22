@@ -72,7 +72,7 @@ func New(ctx context.Context, config *ClientConfig) (*Client, error) {
 	}
 	cfg := *config
 	if cfg.Schema == "" {
-		cfg.Schema = "milvus_go"
+		cfg.Schema = "milvus"
 	}
 	if strings.TrimSpace(cfg.Schema) == "" || strings.ContainsRune(cfg.Schema, 0) || len(cfg.Schema) > 63 || cfg.MaxOpenConns < 0 || cfg.MaxIdleConns < 0 || cfg.ConnMaxLifetime < 0 || cfg.ConnectTimeout < 0 {
 		return nil, fmt.Errorf("%w: invalid pool, timeout or schema", ErrInvalidArgument)

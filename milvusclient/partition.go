@@ -18,7 +18,7 @@ package milvusclient
 import (
 	"context"
 	"database/sql"
-	"errors"
+
 	"fmt"
 	"sort"
 	"strconv"
@@ -30,8 +30,6 @@ import (
 	"google.golang.org/grpc"
 )
 
-const partitionCatalogName = "_og_milvus_partitions"
-const partitionCatalogMarker = "opengauss.milvus.go.partitions.v1"
 const partitionColumnName = "_og_partition"
 const defaultPartitionName = "_default"
 
@@ -82,67 +80,8 @@ func partitionSQLPredicate(names []string, startIndex int) (string, []any) {
 	return pq.QuoteIdentifier(partitionColumnName) + " IN (" + strings.Join(params, ",") + ")", args
 }
 
-// ensurePartitionCatalog requires the caller's catalog advisory lock 1330072907.
-// Existing collections are changed only by explicit maintenance.
-func (c *Client) ensurePartitionCatalog(ctx context.Context, tx *sql.Tx) error {
-	ddl := "CREATE TABLE " + c.relation(partitionCatalogName) + " (collection_physical TEXT NOT NULL REFERENCES " + c.relation(catalogName) + "(physical_name) ON DELETE CASCADE,name TEXT NOT NULL,loaded BOOLEAN NOT NULL DEFAULT FALSE,PRIMARY KEY(collection_physical,name))"
-	_, err := c.ensureMetaTableTx(ctx, tx, c.schema, partitionCatalogName, partitionCatalogMarker, "partition catalog ownership marker mismatch", ddl, false)
-	return err
-}
-
-// initializeCollectionPartition runs after the physical data table has been created.
-func (c *Client) initializeCollectionPartition(ctx context.Context, tx *sql.Tx, physical string, loaded bool) error {
-	var marker sql.NullString
-	var valid bool
-	err := tx.QueryRowContext(ctx, "SELECT col_description(a.attrelid,a.attnum),a.atttypid='text'::regtype AND a.attnotnull FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relname=$2 AND a.attname=$3 AND NOT a.attisdropped", c.schema, physical, partitionColumnName).Scan(&marker, &valid)
-	if errors.Is(err, sql.ErrNoRows) {
-		if _, err = tx.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+" ADD COLUMN "+pq.QuoteIdentifier(partitionColumnName)+" TEXT NOT NULL DEFAULT '_default'"); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "COMMENT ON COLUMN "+c.relation(physical)+"."+pq.QuoteIdentifier(partitionColumnName)+" IS '"+partitionCatalogMarker+"'"); err != nil {
-			return err
-		}
-	} else if err != nil {
-		return err
-	} else if !valid || !marker.Valid || marker.String != partitionCatalogMarker {
-		return fmt.Errorf("%w: partition column ownership marker mismatch", ErrConflict)
-	}
-	var exists bool
-	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+c.relation(partitionCatalogName)+" WHERE collection_physical=$1 AND name=$2)", physical, defaultPartitionName).Scan(&exists); err != nil {
-		return err
-	}
-	if exists {
-		return nil
-	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO "+c.relation(partitionCatalogName)+" (collection_physical,name,loaded) VALUES ($1,$2,$3)", physical, defaultPartitionName, loaded)
-	return err
-}
-
-// Callers hold the collection row lock, so partition selection and the SQL work
-// remain atomic with Create/Drop/Load/ReleasePartitions.
 func (c *Client) collectionPartitionStates(ctx context.Context, tx *sql.Tx, record *collectionRecord) (map[string]bool, error) {
-	hasPartition, err := c.hasPartitionCatalog(ctx, tx, true)
-	if err != nil {
-		return nil, err
-	}
-	if !hasPartition {
-		return map[string]bool{defaultPartitionName: record.collection.Loaded}, nil
-	}
-	rows, err := tx.QueryContext(ctx, "SELECT name,loaded FROM "+c.relation(partitionCatalogName)+" WHERE collection_physical=$1 ORDER BY name", record.physical)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	states := map[string]bool{}
-	for rows.Next() {
-		var name string
-		var loaded bool
-		if err = rows.Scan(&name, &loaded); err != nil {
-			return nil, err
-		}
-		states[name] = loaded
-	}
-	return states, rows.Err()
+	return record.meta.Partitions, nil
 }
 func selectPartitionForWrite(states map[string]bool, name string) (string, error) {
 	if name == "" {
@@ -223,15 +162,11 @@ func (c *Client) partitionsForMutation(ctx context.Context, tx *sql.Tx, record *
 	sort.Strings(names)
 	return names, nil
 }
-func (c *Client) syncCollectionPartitionLoaded(ctx context.Context, tx *sql.Tx, record *collectionRecord) error {
-	_, err := tx.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET loaded=EXISTS(SELECT 1 FROM "+c.relation(partitionCatalogName)+" WHERE collection_physical=$1 AND loaded) WHERE physical_name=$1", record.physical)
-	return err
-}
 func (c *Client) setCollectionPartitionsLoaded(ctx context.Context, tx *sql.Tx, record *collectionRecord, loaded bool) error {
-	if _, err := tx.ExecContext(ctx, "UPDATE "+c.relation(partitionCatalogName)+" SET loaded=$1 WHERE collection_physical=$2", loaded, record.physical); err != nil {
-		return err
+	for name := range record.meta.Partitions {
+		record.meta.Partitions[name] = loaded
 	}
-	return c.syncCollectionPartitionLoaded(ctx, tx, record)
+	return c.persistDefinition(ctx, tx, record)
 }
 func (c *Client) setPartitionsLoaded(ctx context.Context, tx *sql.Tx, record *collectionRecord, names []string, loaded bool) error {
 	states, err := c.collectionPartitionStates(ctx, tx, record)
@@ -244,11 +179,9 @@ func (c *Client) setPartitionsLoaded(ctx context.Context, tx *sql.Tx, record *co
 		}
 	}
 	for _, name := range names {
-		if _, err = tx.ExecContext(ctx, "UPDATE "+c.relation(partitionCatalogName)+" SET loaded=$1 WHERE collection_physical=$2 AND name=$3", loaded, record.physical, name); err != nil {
-			return err
-		}
+		states[name] = loaded
 	}
-	return c.syncCollectionPartitionLoaded(ctx, tx, record)
+	return c.persistDefinition(ctx, tx, record)
 }
 func validatePartitionRequest(collection, partition string) error {
 	if !validName(collection) || !validName(partition) {
@@ -273,8 +206,8 @@ func (c *Client) CreatePartition(ctx context.Context, option CreatePartitionOpti
 		if _, exists := states[req.PartitionName]; exists {
 			return nil
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO "+c.relation(partitionCatalogName)+" (collection_physical,name,loaded) VALUES ($1,$2,$3)", record.physical, req.PartitionName, record.collection.Loaded)
-		return err
+		states[req.PartitionName] = record.collection.Loaded
+		return c.persistDefinition(ctx, tx, record)
 	})
 }
 func (c *Client) DropPartition(ctx context.Context, option DropPartitionOption, callOptions ...grpc.CallOption) error {
@@ -301,14 +234,11 @@ func (c *Client) DropPartition(ctx context.Context, option DropPartitionOption, 
 		if loaded {
 			return fmt.Errorf("%w: release partition before dropping", ErrInvalidArgument)
 		}
-		if err = c.lockBM25WriteIfNeededTx(ctx, tx, record); err != nil {
-			return err
-		}
 		if _, err = tx.ExecContext(ctx, "DELETE FROM "+c.relation(record.physical)+" WHERE "+pq.QuoteIdentifier(partitionColumnName)+"=$1", req.PartitionName); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "DELETE FROM "+c.relation(partitionCatalogName)+" WHERE collection_physical=$1 AND name=$2", record.physical, req.PartitionName)
-		if err != nil {
+		delete(states, req.PartitionName)
+		if err = c.persistDefinition(ctx, tx, record); err != nil {
 			return err
 		}
 		return c.refreshBM25IfIndexedTx(ctx, tx, record)
@@ -324,15 +254,8 @@ func (c *Client) HasPartition(ctx context.Context, option HasPartitionOption, ca
 	}
 	var exists bool
 	err := c.withCollection(ctx, "HasPartition", true, req.CollectionName, false, func(tx *sql.Tx, record *collectionRecord) error {
-		hasPartition, err := c.hasPartitionCatalog(ctx, tx, true)
-		if err != nil {
-			return err
-		}
-		if !hasPartition {
-			exists = req.PartitionName == defaultPartitionName
-			return nil
-		}
-		return tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM "+c.relation(partitionCatalogName)+" WHERE collection_physical=$1 AND name=$2)", record.physical, req.PartitionName).Scan(&exists)
+		_, exists = record.meta.Partitions[req.PartitionName]
+		return nil
 	})
 	return exists, err
 }
@@ -410,6 +333,9 @@ func (c *Client) LoadPartitions(ctx context.Context, option LoadPartitionsOption
 	}
 	err = c.withCollection(ctx, "LoadPartitions", false, req.CollectionName, true, func(tx *sql.Tx, record *collectionRecord) error {
 		if err := collectionIndexesReadyForLoad(record); err != nil {
+			return err
+		}
+		if err := c.verifyCollectionIndexes(ctx, tx, record, true); err != nil {
 			return err
 		}
 		return c.setPartitionsLoaded(ctx, tx, record, names, true)

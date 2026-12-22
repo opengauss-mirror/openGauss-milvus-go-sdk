@@ -224,7 +224,7 @@ func searchVectorSnapshot(ctx context.Context, tx *sql.Tx, relation, vectorName,
 	}
 	filter = "(" + filter + ") AND (" + rangeFilter + ")"
 	args = append(args, rangeArgs...)
-	query, args, err := searchIteratorSQL(relation, fields, vectorName, fields[0].Name, filter, score, metric, args, params.topK, params.offset)
+	query, args, err := searchIteratorSQL(relation, fields, vectorName, fieldColumn(fields[0]), filter, score, metric, args, params.topK, params.offset)
 	if err != nil {
 		return nil, err
 	}

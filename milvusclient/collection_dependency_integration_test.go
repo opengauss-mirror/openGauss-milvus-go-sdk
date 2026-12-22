@@ -37,10 +37,6 @@ type collectionDependencyRow struct {
 	ID    int64
 	Label string
 }
-type collectionDependencyPartition struct {
-	Name   string
-	Loaded bool
-}
 type collectionDependencyState struct {
 	Physical    string
 	Schema      []byte
@@ -48,12 +44,12 @@ type collectionDependencyState struct {
 	Loaded      bool
 	Consistency int32
 	OID         int64
-	Partitions  []collectionDependencyPartition
+	Partitions  map[string]bool
 	Rows        []collectionDependencyRow
 }
 
 func collectionDependencyRows(ctx context.Context, c *Client, relation string) ([]collectionDependencyRow, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT "id","label" FROM `+relation+` ORDER BY "id"`)
+	rows, err := c.db.QueryContext(ctx, `SELECT "f100","f101" FROM `+relation+` ORDER BY "f100"`)
 	if err != nil {
 		return nil, err
 	}
@@ -70,30 +66,19 @@ func collectionDependencyRows(ctx context.Context, c *Client, relation string) (
 }
 func collectionDependencySnapshot(ctx context.Context, c *Client, name string) (collectionDependencyState, error) {
 	var state collectionDependencyState
-	err := c.db.QueryRowContext(ctx, "SELECT physical_name,schema_data,indexes,loaded,consistency_level FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&state.Physical, &state.Schema, &state.Indexes, &state.Loaded, &state.Consistency)
+	err := c.db.QueryRowContext(ctx, "SELECT physical_name,definition,indexes,loaded FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&state.Physical, &state.Schema, &state.Indexes, &state.Loaded)
 	if err != nil {
 		return state, err
 	}
 	if err = c.db.QueryRowContext(ctx, `SELECT r.oid::bigint FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=$1 AND r.relname=$2`, c.schema, state.Physical).Scan(&state.OID); err != nil {
 		return state, err
 	}
-	rows, err := c.db.QueryContext(ctx, "SELECT name,loaded FROM "+c.relation(partitionCatalogName)+" WHERE collection_physical=$1 ORDER BY name", state.Physical)
+	_, meta, _, err := decodeDefinition(string(state.Schema), name, state.Loaded)
 	if err != nil {
 		return state, err
 	}
-	for rows.Next() {
-		var partition collectionDependencyPartition
-		if err = rows.Scan(&partition.Name, &partition.Loaded); err != nil {
-			rows.Close()
-			return state, err
-		}
-		state.Partitions = append(state.Partitions, partition)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return state, err
-	}
+	state.Consistency = int32(meta.Consistency)
+	state.Partitions = meta.Partitions
 	state.Rows, err = collectionDependencyRows(ctx, c, c.relation(state.Physical))
 	return state, err
 }
@@ -148,7 +133,7 @@ func TestDropCollectionProtectsExternalView(t *testing.T) {
 	public, err := collectionDependencyPublicRows(ctx, c, name)
 	require.Falsef(t, err != nil || !reflect.DeepEqual(public, expectedPublic), "%v %v", public, err)
 	view := c.relation("collection_dependency_external_view")
-	if _, err = c.db.ExecContext(ctx, "CREATE VIEW "+view+` AS SELECT "id","label" FROM `+c.relation(before.Physical)); err != nil {
+	if _, err = c.db.ExecContext(ctx, "CREATE VIEW "+view+` AS SELECT "f100","f101" FROM `+c.relation(before.Physical)); err != nil {
 		t.Fatal(err)
 	}
 	viewExists := true
@@ -198,7 +183,7 @@ func TestDropCollectionProtectsExternalView(t *testing.T) {
 		t.Fatal("physical collection remained", physicalExists, err)
 	}
 	var partitions int
-	if err = c.db.QueryRowContext(ctx, "SELECT count(*) FROM "+c.relation(partitionCatalogName)+" WHERE collection_physical=$1", before.Physical).Scan(&partitions); err != nil || partitions != 0 {
+	if err = c.db.QueryRowContext(ctx, "SELECT count(*) FROM "+c.relation(catalogName)+" WHERE physical_name=$1", before.Physical).Scan(&partitions); err != nil || partitions != 0 {
 		t.Fatal("collection partition metadata remained", partitions, err)
 	}
 }
@@ -265,7 +250,7 @@ func collectionDependencyAutoCollection(t *testing.T, c *Client, name string) (c
 	}
 	err = rows.Err()
 	require.NoError(t, err)
-	require.Falsef(t, len(sequences) != 2 || sequences[0].Column != "_og_row_id" || sequences[1].Column != "id", "%v %v", "fixture must have distinct internal BIGSERIAL and public AutoID owned sequences", sequences)
+	require.Falsef(t, len(sequences) != 2 || sequences[0].Column != "_og_row_id" || sequences[1].Column != "f100", "%v %v", "fixture must have distinct internal BIGSERIAL and public AutoID owned sequences", sequences)
 	return state, sequences
 }
 
@@ -283,6 +268,29 @@ func collectionDependencyAssertRemoved(t *testing.T, c *Client, name string, sta
 		if err = c.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class WHERE oid=$1::oid)", oid).Scan(&relationExists); err != nil || relationExists {
 			t.Fatal("dropped collection relation or owned sequence remained", oid, relationExists, err)
 		}
+	}
+}
+
+func TestDropCollectionRejectsUnexpectedColumns(t *testing.T) {
+	c := integrationClient(t)
+	ctx := context.Background()
+	const name = "drop_column_drift"
+	state, _ := collectionDependencyAutoCollection(t, c, name)
+	table := c.relation(state.Physical)
+	for _, change := range [][2]string{
+		{"ADD COLUMN extra integer DEFAULT 7", "DROP COLUMN extra"},
+		{"ALTER COLUMN f101 DROP NOT NULL", "ALTER COLUMN f101 SET NOT NULL"},
+		{"ALTER COLUMN f101 TYPE varchar(32)", "ALTER COLUMN f101 TYPE text"},
+	} {
+		_, err := c.db.ExecContext(ctx, "ALTER TABLE "+table+" "+change[0])
+		require.NoError(t, err)
+		require.ErrorIs(t, c.DropCollection(ctx, NewDropCollectionOption(name)), ErrConflict)
+		require.ErrorIs(t, c.TruncateCollection(ctx, NewTruncateCollectionOption(name)), ErrConflict)
+		got, err := collectionDependencySnapshot(ctx, c, name)
+		require.NoError(t, err)
+		require.Equal(t, state.Rows, got.Rows)
+		_, err = c.db.ExecContext(ctx, "ALTER TABLE "+table+" "+change[1])
+		require.NoError(t, err)
 	}
 }
 
@@ -326,7 +334,7 @@ func TestDropCollectionCleansCatalogWhenPhysicalTableMissing(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, aliasExists)
 	var partitions int
-	require.NoError(t, c.db.QueryRowContext(ctx, "SELECT count(*) FROM "+c.relation(partitionCatalogName)+" WHERE collection_physical=$1", original.Physical).Scan(&partitions))
+	require.NoError(t, c.db.QueryRowContext(ctx, "SELECT count(*) FROM "+c.relation(catalogName)+" WHERE physical_name=$1", original.Physical).Scan(&partitions))
 	require.Equal(t, 0, partitions)
 }
 
@@ -340,8 +348,10 @@ func TestLegacyCatalogMarkerRejectedClearly(t *testing.T) {
 	t.Cleanup(func() {
 		_, _ = c.db.ExecContext(context.Background(), "COMMENT ON TABLE "+c.relation(catalogName)+" IS '"+catalogMarker+"'")
 	})
+	_, err := c.ListCollections(ctx, NewListCollectionOption())
+	require.ErrorIs(t, err, ErrConflict, "cached readiness cannot authenticate a replaced object")
 	fresh := integrationClient(t)
-	_, err := fresh.ListCollections(ctx, NewListCollectionOption())
+	_, err = fresh.ListCollections(ctx, NewListCollectionOption())
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("expected ErrConflict for legacy catalog.v1 marker, got %v", err)
 	}
@@ -351,7 +361,7 @@ func TestLegacyCatalogMarkerRejectedClearly(t *testing.T) {
 }
 
 func TestDropCollectionProtectsExternalOwnedSequenceDefault(t *testing.T) {
-	for _, target := range []string{"_og_row_id", "id"} {
+	for _, target := range []string{"_og_row_id", "f100"} {
 		t.Run(target, func(t *testing.T) {
 			c := integrationClient(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)

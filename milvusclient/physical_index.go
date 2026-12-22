@@ -32,14 +32,16 @@ import (
 	"github.com/milvus-io/milvus/client/v3/entity"
 )
 
-const physicalIndexMarker = "opengauss-milvus-sdk:ann-index:v1"
+func physicalIndexMarker(table string, fieldID int64) string {
+	return fmt.Sprintf("og_milvus:v1:ann:%s:%d", strings.TrimPrefix(table, "_og_data_"), fieldID)
+}
 
 func isANNRequestType(kind string) bool {
 	return kind == "HNSW" || kind == "IVF_FLAT" || kind == "BIN_IVF_FLAT" || kind == "AUTOINDEX"
 }
-func physicalANNIndexName(table, logical string) string {
-	digest := sha256.Sum256([]byte(table + "\x00" + logical))
-	return "_og_ann_" + hex.EncodeToString(digest[:])[:55]
+func physicalANNIndexName(table, logical string, fieldID int64) string {
+	digest := sha256.Sum256([]byte(table + "\x00" + strconv.FormatInt(fieldID, 10) + "\x00" + logical))
+	return "_og_idx_" + hex.EncodeToString(digest[:20])
 }
 func canonicalANNBuildParams(params map[string]int) string {
 	if params == nil {
@@ -50,7 +52,7 @@ func canonicalANNBuildParams(params map[string]int) string {
 }
 func newANNIndexDefinition(field *entity.Field, table, name string, params map[string]string) (indexDefinition, annIndexSpec, error) {
 	zero := indexDefinition{}
-	if !validName(table) || !validFieldReference(name) {
+	if !validPhysicalName(table) || !validFieldReference(name) {
 		return zero, annIndexSpec{}, ErrInvalidArgument
 	}
 	spec, err := parseANNIndexSpec(field, params)
@@ -59,7 +61,7 @@ func newANNIndexDefinition(field *entity.Field, table, name string, params map[s
 	}
 	definition := indexDefinition{Name: name, Field: field.Name, Type: spec.RequestedType, Metric: spec.Metric, Execution: spec.ExecutionType, BuildParams: canonicalANNBuildParams(spec.BuildParams)}
 	if spec.Physical {
-		definition.Physical = physicalANNIndexName(table, name)
+		definition.Physical = physicalANNIndexName(table, name, field.ID)
 	}
 	return definition, spec, nil
 }
@@ -78,7 +80,17 @@ func storedANNIndexSpec(field *entity.Field, definition indexDefinition) (annInd
 		return bad()
 	}
 	params := map[string]string{"index_type": definition.Type, "metric_type": definition.Metric}
-	if definition.Type != "AUTOINDEX" {
+	if definition.Type == "AUTOINDEX" && definition.Execution != "SPARSE_EXACT" {
+		// Resolve persisted parameters as the recorded physical algorithm.
+		// Creation defaults must not override a peer's effective settings.
+		switch definition.Execution {
+		case "HNSW", "IVF_FLAT", "BIN_IVF_FLAT":
+			params["index_type"] = definition.Execution
+		default:
+			return bad()
+		}
+	}
+	if params["index_type"] != "AUTOINDEX" {
 		for key, value := range build {
 			params[key] = strconv.Itoa(value)
 		}
@@ -87,6 +99,7 @@ func storedANNIndexSpec(field *entity.Field, definition indexDefinition) (annInd
 	if err != nil || spec.ExecutionType != definition.Execution || canonicalANNBuildParams(spec.BuildParams) != definition.BuildParams {
 		return bad()
 	}
+	spec.RequestedType = definition.Type
 	return spec, nil
 }
 
@@ -126,6 +139,9 @@ func validatePhysicalSQLSpec(spec annIndexSpec) error {
 	dense := isDenseVectorType(spec.FieldType)
 	expectedClass := map[string]string{"L2": "vector_l2_ops", "IP": "vector_ip_ops", "COSINE": "vector_cosine_ops"}[spec.Metric]
 	if dense {
+		if spec.halfExpression() {
+			expectedClass = strings.Replace(expectedClass, "vector_", "halfvec_", 1)
+		}
 		if expectedClass == "" || spec.SQLOpClass != expectedClass {
 			return invalid
 		}
@@ -161,7 +177,7 @@ func physicalIndexCreateSQL(schema, table, field, name string, spec annIndexSpec
 	if err := validatePhysicalSQLSpec(spec); err != nil {
 		return "", err
 	}
-	if !validName(table) || !validFieldReference(field) || !validName(name) || schema == "" || strings.ContainsRune(schema, 0) {
+	if !validPhysicalName(table) || !validFieldReference(field) || !validPhysicalName(name) || schema == "" || strings.ContainsRune(schema, 0) {
 		return "", fmt.Errorf("%w: physical ANN SQL identity", ErrConflict)
 	}
 	keys := make([]string, 0, len(spec.SQLParams))
@@ -173,7 +189,11 @@ func physicalIndexCreateSQL(schema, table, field, name string, spec annIndexSpec
 	for i, key := range keys {
 		settings[i] = key + "=" + strconv.Itoa(spec.SQLParams[key])
 	}
-	return "CREATE INDEX " + pq.QuoteIdentifier(name) + " ON " + schemaRelation(schema, table) + " USING " + pq.QuoteIdentifier(spec.SQLMethod) + " (" + pq.QuoteIdentifier(field) + " " + schemaRelation("pg_catalog", spec.SQLOpClass) + ") WITH (" + strings.Join(settings, ",") + ")", nil
+	target := pq.QuoteIdentifier(field)
+	if spec.halfExpression() {
+		target = "(" + target + spec.halfCast() + ")"
+	}
+	return "CREATE INDEX " + pq.QuoteIdentifier(name) + " ON " + schemaRelation(schema, table) + " USING " + pq.QuoteIdentifier(spec.SQLMethod) + " (" + target + " " + schemaRelation("pg_catalog", spec.SQLOpClass) + ") WITH (" + strings.Join(settings, ",") + ")", nil
 }
 
 type physicalIndexState struct {
@@ -209,7 +229,11 @@ func validatePhysicalIndexState(state physicalIndexState, schema, table string, 
 	if err := validatePhysicalSQLSpec(spec); err != nil {
 		return err
 	}
-	if definition.Physical != physicalANNIndexName(table, definition.Name) || state.Name != definition.Physical || state.Schema != schema || state.TableSchema != schema || state.Table != table || state.Field != definition.Field || state.Method != spec.SQLMethod || state.OpClassSchema != "pg_catalog" || state.OpClass != spec.SQLOpClass || !state.Valid || !state.Ready || state.Unique || !state.NoExpressions || !state.NoPredicate || !state.OwnerMatches || state.AttributeCount != 1 || state.IndexKind != "i" || state.TableKind != "r" || state.Marker != physicalIndexMarker {
+	expectedField := fieldIDColumn(spec.FieldID)
+	if spec.halfExpression() {
+		expectedField = fmt.Sprintf("(%s)::halfvec(%d)", expectedField, spec.Dimension)
+	}
+	if definition.Physical != physicalANNIndexName(table, definition.Name, spec.FieldID) || state.Name != definition.Physical || state.Schema != schema || state.TableSchema != schema || state.Table != table || state.Field != expectedField || state.Method != spec.SQLMethod || state.OpClassSchema != "pg_catalog" || state.OpClass != spec.SQLOpClass || !state.Valid || !state.Ready || state.Unique || state.NoExpressions == spec.halfExpression() || !state.NoPredicate || !state.OwnerMatches || state.AttributeCount != 1 || state.IndexKind != "i" || state.TableKind != "r" || state.Marker != physicalIndexMarker(table, spec.FieldID) {
 		return conflict
 	}
 	options, err := physicalRelOptions(state.Options)
@@ -223,6 +247,9 @@ func (c *Client) ensurePhysicalIndexCapability(ctx context.Context, tx *sql.Tx, 
 		return err
 	}
 	inputType := "vector"
+	if spec.halfExpression() {
+		inputType = "halfvec"
+	}
 	if spec.FieldType == entity.FieldTypeBinaryVector {
 		inputType = "bit"
 	}
@@ -238,7 +265,7 @@ func (c *Client) ensurePhysicalIndexCapability(ctx context.Context, tx *sql.Tx, 
 }
 
 // 调用者先持有物理表 fence；Search 用 ACCESS SHARE，Create/Drop 用 ACCESS EXCLUSIVE。
-const physicalIndexStateQuery = `SELECT ix.relname,ns.nspname,tn.nspname,t.relname,a.attname,COALESCE(am.amname,''),COALESCE(ons.nspname,''),COALESCE(oc.opcname,''),i.indisvalid,i.indisready,i.indisunique,i.indexprs IS NULL,i.indpred IS NULL,ix.relowner=t.relowner,i.indnatts,ix.relkind,t.relkind,pg_catalog.array_to_string(ix.reloptions,','),pg_catalog.obj_description(ix.oid,'pg_class') FROM pg_catalog.pg_class ix JOIN pg_catalog.pg_namespace ns ON ns.oid=ix.relnamespace JOIN pg_catalog.pg_index i ON i.indexrelid=ix.oid JOIN pg_catalog.pg_class t ON t.oid=i.indrelid JOIN pg_catalog.pg_namespace tn ON tn.oid=t.relnamespace LEFT JOIN pg_catalog.pg_am am ON am.oid=ix.relam LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=i.indkey[0] AND NOT a.attisdropped LEFT JOIN pg_catalog.pg_opclass oc ON oc.oid=i.indclass[0] AND oc.opcmethod=am.oid LEFT JOIN pg_catalog.pg_namespace ons ON ons.oid=oc.opcnamespace`
+const physicalIndexStateQuery = `SELECT ix.relname,ns.nspname,tn.nspname,t.relname,COALESCE(a.attname::text,pg_catalog.pg_get_expr(i.indexprs,i.indrelid)),COALESCE(am.amname,''),COALESCE(ons.nspname,''),COALESCE(oc.opcname,''),i.indisvalid,i.indisready,i.indisunique,i.indexprs IS NULL,i.indpred IS NULL,ix.relowner=t.relowner,i.indnatts,ix.relkind,t.relkind,pg_catalog.array_to_string(ix.reloptions,','),pg_catalog.obj_description(ix.oid,'pg_class') FROM pg_catalog.pg_class ix JOIN pg_catalog.pg_namespace ns ON ns.oid=ix.relnamespace JOIN pg_catalog.pg_index i ON i.indexrelid=ix.oid JOIN pg_catalog.pg_class t ON t.oid=i.indrelid JOIN pg_catalog.pg_namespace tn ON tn.oid=t.relnamespace LEFT JOIN pg_catalog.pg_am am ON am.oid=ix.relam LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=i.indkey[0] AND NOT a.attisdropped LEFT JOIN pg_catalog.pg_opclass oc ON oc.oid=i.indclass[0] AND oc.opcmethod=am.oid LEFT JOIN pg_catalog.pg_namespace ons ON ons.oid=oc.opcnamespace`
 
 func scanPhysicalIndexState(row interface{ Scan(...any) error }) (physicalIndexState, error) {
 	var state physicalIndexState
@@ -251,7 +278,7 @@ func scanPhysicalIndexState(row interface{ Scan(...any) error }) (physicalIndexS
 
 func (c *Client) validatePhysicalIndex(ctx context.Context, tx *sql.Tx, record *collectionRecord, definition indexDefinition, spec annIndexSpec) error {
 	// The caller resolves the definition once; server observations remain fresh.
-	if !spec.Physical || definition.Physical != physicalANNIndexName(record.physical, definition.Name) {
+	if !spec.Physical || definition.Physical != physicalANNIndexName(record.physical, definition.Name, spec.FieldID) {
 		return fmt.Errorf("%w: physical ANN metadata identity", ErrConflict)
 	}
 	if err := c.ensurePhysicalIndexCapability(ctx, tx, spec); err != nil {
@@ -267,29 +294,35 @@ func (c *Client) validatePhysicalIndex(ctx context.Context, tx *sql.Tx, record *
 	return validatePhysicalIndexState(state, c.schema, record.physical, definition, spec)
 }
 
+func (c *Client) physicalNameOccupied(ctx context.Context, tx *sql.Tx, name string) (bool, error) {
+	var exists bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=$1 AND r.relname=$2)", c.schema, name).Scan(&exists)
+	return exists, err
+}
+
 // The caller holds the verified source table's ACCESS EXCLUSIVE lock.
 func (c *Client) createLockedPhysicalIndex(ctx context.Context, tx *sql.Tx, record *collectionRecord, definition indexDefinition, spec annIndexSpec) error {
-	if definition.Physical != physicalANNIndexName(record.physical, definition.Name) {
+	if definition.Physical != physicalANNIndexName(record.physical, definition.Name, spec.FieldID) {
 		return fmt.Errorf("%w: physical ANN metadata identity", ErrConflict)
 	}
 	if err := c.ensurePhysicalIndexCapability(ctx, tx, spec); err != nil {
 		return err
 	}
-	var exists bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=$1 AND r.relname=$2)", c.schema, definition.Physical).Scan(&exists); err != nil {
+	exists, err := c.physicalNameOccupied(ctx, tx, definition.Physical)
+	if err != nil {
 		return err
 	}
 	if exists {
 		return fmt.Errorf("%w: physical ANN name already belongs to an object", ErrConflict)
 	}
-	query, err := physicalIndexCreateSQL(c.schema, record.physical, definition.Field, definition.Physical, spec)
+	query, err := physicalIndexCreateSQL(c.schema, record.physical, fieldIDColumn(spec.FieldID), definition.Physical, spec)
 	if err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, query); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "COMMENT ON INDEX "+c.relation(definition.Physical)+" IS '"+physicalIndexMarker+"'"); err != nil {
+	if _, err = tx.ExecContext(ctx, "COMMENT ON INDEX "+c.relation(definition.Physical)+" IS '"+physicalIndexMarker(record.physical, spec.FieldID)+"'"); err != nil {
 		return err
 	}
 	return c.validatePhysicalIndex(ctx, tx, record, definition, spec)
@@ -302,7 +335,7 @@ func (c *Client) dropIndexDefinition(ctx context.Context, tx *sql.Tx, record *co
 	if !spec.Physical {
 		return nil
 	}
-	if definition.Physical != physicalANNIndexName(record.physical, definition.Name) {
+	if definition.Physical != physicalANNIndexName(record.physical, definition.Name, spec.FieldID) {
 		return fmt.Errorf("%w: physical ANN metadata identity", ErrConflict)
 	}
 	if err = c.lockCollectionTable(ctx, tx, record.physical, "ACCESS EXCLUSIVE"); err != nil {

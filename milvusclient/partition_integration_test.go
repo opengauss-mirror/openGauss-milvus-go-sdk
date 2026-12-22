@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/milvus-io/milvus/client/v3/column"
 	"github.com/milvus-io/milvus/client/v3/entity"
@@ -190,10 +191,7 @@ func TestPartitionCatalogReinitializationPreservesPartialLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := c.transaction(ctx, "partition reinitialization", false, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "SELECT pg_catalog.pg_advisory_xact_lock(1330072907,pg_catalog.hashtext($1))", c.schema); err != nil {
-			return err
-		}
-		if err := c.ensurePartitionCatalog(ctx, tx); err != nil {
+		if err := c.ensureCatalogTx(ctx, tx); err != nil {
 			return err
 		}
 		record, err := c.collection(ctx, tx, "preserve", false)
@@ -210,4 +208,36 @@ func TestPartitionCatalogReinitializationPreservesPartialLoad(t *testing.T) {
 		return nil
 	})
 	require.NoError(t, err)
+}
+
+// Keep the first lookup open while a second connection changes the catalog.
+// Taking a row lock during the first lookup would block the concurrent change.
+func TestPartitionWriteRechecksDefinitionAndAlias(t *testing.T) {
+	c := integrationClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	partitionCollection(t, c, "recheck_one")
+	partitionCollection(t, c, "recheck_two")
+	const alias = "recheck_alias"
+	require.NoError(t, c.CreateAlias(ctx, NewCreateAliasOption("recheck_one", alias)))
+	t.Cleanup(func() { _ = c.DropAlias(context.Background(), NewDropAliasOption(alias)) })
+	tx, err := c.beginCollectionTx(ctx, c.db.BeginTx, false)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	before, err := c.collection(ctx, tx, alias, false)
+	require.NoError(t, err)
+	require.NoError(t, c.DropPartition(ctx, NewDropPartitionOption("recheck_one", "p1")))
+	after, err := c.lockWriteTarget(ctx, tx, "Insert", alias, before)
+	require.NoError(t, err)
+	_, err = c.partitionForWrite(ctx, tx, after, "p1")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.NoError(t, tx.Rollback())
+	tx, err = c.beginCollectionTx(ctx, c.db.BeginTx, false)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	before, err = c.collection(ctx, tx, alias, false)
+	require.NoError(t, err)
+	require.NoError(t, c.AlterAlias(ctx, NewAlterAliasOption(alias, "recheck_two")))
+	_, err = c.lockWriteTarget(ctx, tx, "Insert", alias, before)
+	require.ErrorIs(t, err, ErrConflict)
 }

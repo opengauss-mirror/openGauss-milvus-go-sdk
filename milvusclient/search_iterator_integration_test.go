@@ -349,7 +349,7 @@ func TestSearchIteratorSQLRaw64OrdersTiedPublicScores(t *testing.T) {
 	raw := []float64{}
 	for _, id := range []int64{3, 2, 1} {
 		var encoded string
-		require.NoError(t, c.db.QueryRowContext(ctx, `SELECT pg_catalog.encode(pg_catalog.float8send((1-("vector" <=> $1::pg_catalog.vector))::pg_catalog.float8),'hex') FROM `+c.relation(physical)+` WHERE "id"=$2`, "[1,0]", id).Scan(&encoded))
+		require.NoError(t, c.db.QueryRowContext(ctx, `SELECT pg_catalog.encode(pg_catalog.float8send((1-("f103" <=> $1::pg_catalog.vector))::pg_catalog.float8),'hex') FROM `+c.relation(physical)+` WHERE "f100"=$2`, "[1,0]", id).Scan(&encoded))
 		score, err := decodeSearchScore(encoded)
 		require.NoError(t, err)
 		raw = append(raw, score)
@@ -460,13 +460,13 @@ func TestSearchIteratorSQLConstructorProjectionErrorDoesNotPublishSnapshot(t *te
 	siterSQLInsert(t, c, name, "", entity.FieldTypeFloatVector, []int64{1, 2, 3, 4, 5}, vectors)
 	siterSQLLoad(t, c, name)
 	option := NewSearchIteratorOption(name, entity.FloatVector{0, 0}).WithANNSField("vector").WithBatchSize(2).WithIteratorLimit(5).WithOutputFields("label")
-	if _, err := c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "label" TO "hidden_label"`); err != nil {
+	if _, err := c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "f101" TO "hidden_label"`); err != nil {
 		t.Fatal(err)
 	}
 	restored := false
 	t.Cleanup(func() {
 		if !restored {
-			if _, err := c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "hidden_label" TO "label"`); err != nil {
+			if _, err := c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "hidden_label" TO "f101"`); err != nil {
 				t.Error(err)
 			}
 		}
@@ -475,7 +475,7 @@ func TestSearchIteratorSQLConstructorProjectionErrorDoesNotPublishSnapshot(t *te
 	var databaseErr *Error
 	require.Falsef(t, !errors.As(err, &databaseErr) || databaseErr.SQLState() != "42703", "%v %v", "fixture did not reach SQL undefined-column failure", err)
 	require.Falsef(t, failed != nil || !errors.Is(err, ErrDatabase), "%v %v %v", "projection failure published a snapshot", failed, err)
-	if _, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "hidden_label" TO "label"`); err != nil {
+	if _, err = c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(physical)+` RENAME COLUMN "hidden_label" TO "f101"`); err != nil {
 		t.Fatal(err)
 	}
 	restored = true

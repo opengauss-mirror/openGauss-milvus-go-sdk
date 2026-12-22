@@ -147,7 +147,7 @@ func TestANNUnsupportedRoutesAndUnknownKeysNeverFallBack(t *testing.T) {
 		{"scalar", annTestField(entity.FieldTypeInt64, 3), index.NewAutoIndex(entity.L2)},
 		{"scalar primary", annTestField(entity.FieldTypeInt64, 3).WithIsPrimaryKey(true), index.NewHNSWIndex(entity.L2, 16, 64)},
 		{"sparse hnsw", annTestField(entity.FieldTypeSparseVector, 3), index.NewHNSWIndex(entity.IP, 16, 64)},
-		{"dense capacity", annTestField(entity.FieldTypeFloat16Vector, 2001), index.NewHNSWIndex(entity.L2, 16, 64)},
+		{"dense capacity", annTestField(entity.FieldTypeFloat16Vector, 4001), index.NewHNSWIndex(entity.L2, 16, 64)},
 		{"IVF capacity", annTestField(entity.FieldTypeFloatVector, 2001), index.NewIvfFlatIndex(entity.L2, 100)},
 		{"binary capacity", annTestField(entity.FieldTypeBinaryVector, 64008), index.NewBinIvfFlatIndex(entity.HAMMING, 100)},
 		{"unknown build", annTestField(entity.FieldTypeFloatVector, 3), index.WithExtraIndexParams(index.NewHNSWIndex(entity.L2, 16, 64), map[string]string{"refine": "true"})},
@@ -245,4 +245,61 @@ func TestANNSearchRejectsBuildOptionsAndAcceptsJSONIntegerTokens(t *testing.T) {
 	require.NoError(t, err)
 	got, err := parseANNSearchParams(spec, params)
 	require.Falsef(t, err != nil || !reflect.DeepEqual(got.Settings, map[string]string{"hnsw_ef_search": "64"}), "%v %v", got, err)
+}
+
+func TestStoredANNRejectsRoundedFraction(t *testing.T) {
+	field := annTestField(entity.FieldTypeFloatVector, 8)
+	field.ID = 100
+	schema := entity.NewSchema().WithField(field)
+	raw := `{"100":{"indexName":"idx","indexType":"HNSW","metricType":"L2","executionMode":"HNSW","physicalName":"_og_idx_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","params":{"M":16.0,"efConstruction":64}}}`
+	_, err := decodeIndexes(raw, schema)
+	require.NoError(t, err)
+	_, err = decodeIndexes(strings.Replace(raw, "16.0", "16.000000000000001", 1), schema)
+	require.ErrorIs(t, err, ErrConflict)
+}
+
+func TestSparseExactCatalogRatio(t *testing.T) {
+	require.ErrorIs(t, parseSparseBuildRatio("1e-500"), ErrUnsupported)
+	require.NoError(t, parseSparseBuildRatio("0.0e-500"))
+	field := annTestField(entity.FieldTypeSparseVector, 8)
+	field.ID = 100
+	schema := entity.NewSchema().WithField(field)
+	for _, kind := range []string{"SPARSE_INVERTED_INDEX", "SPARSE_WAND", "AUTOINDEX"} {
+		t.Run(kind, func(t *testing.T) {
+			raw := `{"100":{"indexName":"idx","indexType":"` + kind + `","metricType":"IP","executionMode":"SPARSE_EXACT","physicalName":null,"params":{"drop_ratio_build":0}}}`
+			_, err := decodeIndexes(raw, schema)
+			require.NoError(t, err)
+			for _, ratio := range []string{"0.25", "-1", "1", "null", "1e-500", "-1e-500"} {
+				_, err = decodeIndexes(strings.Replace(raw, ":0}", ":"+ratio+"}", 1), schema)
+				require.ErrorIs(t, err, ErrConflict, ratio)
+			}
+		})
+	}
+}
+
+func TestAutoReplayUsesPeerPhysicalPlan(t *testing.T) {
+	field := annTestField(entity.FieldTypeFloatVector, 8)
+	old := indexDefinition{Name: "nearest", Field: field.Name, Type: "AUTOINDEX", Metric: "L2", Execution: "HNSW", BuildParams: `{"M":8,"efConstruction":64}`, Physical: physicalANNIndexName("items", "nearest", field.ID)}
+	record := &collectionRecord{physical: "items", collection: &entity.Collection{Schema: entity.NewSchema().WithField(field)}, indexes: map[string]indexDefinition{field.Name: old}}
+	req := preparedIndex{name: old.Name, field: field.Name, params: map[string]string{"index_type": old.Type, "metric_type": old.Metric}}
+	plan, err := resolveCollectionIndex(record, req)
+	require.NoError(t, err)
+	require.Equal(t, old, plan.definition)
+	require.Equal(t, 64, plan.ann.SQLParams["ef_construction"])
+	req.params["metric_type"] = "IP"
+	plan, err = resolveCollectionIndex(record, req)
+	require.NoError(t, err)
+	require.NotEqual(t, old, plan.definition)
+}
+
+func TestStoredAutoUsesRegisteredParameters(t *testing.T) {
+	field := annTestField(entity.FieldTypeFloatVector, 8)
+	def := indexDefinition{Name: "nearest", Field: field.Name, Type: "AUTOINDEX", Execution: "HNSW", Metric: "L2", BuildParams: `{"M":48,"efConstruction":96}`}
+	spec, err := storedANNIndexSpec(field, def)
+	require.NoError(t, err)
+	require.Equal(t, "AUTOINDEX", spec.RequestedType)
+	require.Equal(t, 96, spec.SQLParams["ef_construction"])
+	def.BuildParams = `{"M":48,"efConstruction":48}`
+	_, err = storedANNIndexSpec(field, def)
+	require.ErrorIs(t, err, ErrConflict)
 }

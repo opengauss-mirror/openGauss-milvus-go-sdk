@@ -445,9 +445,13 @@ func TestDatabaseDropWaitsForOtherClientTransaction(t *testing.T) {
 	}()
 	go func() {
 		completed <- other.transaction(ctx, "crossClientHold", true, func(tx *sql.Tx) error {
+			// Readers hold only relation locks for the objects actually read.
+			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM "+other.relation(catalogName)).Scan(new(int64)); err != nil {
+				return err
+			}
 			close(entered)
 			<-finish
-			return tx.QueryRowContext(ctx, "SELECT count(*) FROM "+other.relation(catalogName)).Scan(new(int64))
+			return nil
 		})
 	}()
 	select {
@@ -478,4 +482,30 @@ func newDatabaseTestClient(t *testing.T, ctx context.Context, schema string) *Cl
 	client, err := New(ctx, &ClientConfig{DSN: os.Getenv("OPENGAUSS_DSN"), Schema: schema})
 	require.NoError(t, err)
 	return client
+}
+
+func TestReadRechecksDroppedRouteWithoutReplay(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	owner := integrationClient(t)
+	reader := newDatabaseTestClient(t, ctx, owner.baseSchema)
+	defer reader.Close(ctx)
+	reader.db.SetMaxOpenConns(1)
+	for _, name := range []string{"dropped_snapshot", "replaced_snapshot"} {
+		newLogicalDatabase(t, owner, name)
+		require.NoError(t, reader.UseDatabase(ctx, NewUseDatabaseOption(name)))
+		calls := 0
+		err := reader.transaction(ctx, "ListCollections", true, func(tx *sql.Tx) error {
+			calls++
+			require.NoError(t, owner.DropDatabase(ctx, NewDropDatabaseOption(name)))
+			if name == "replaced_snapshot" {
+				require.NoError(t, owner.CreateDatabase(ctx, NewCreateDatabaseOption(name)))
+			}
+			_, err := tx.ExecContext(ctx, "SELECT name FROM "+reader.relation(catalogName))
+			return err
+		})
+		require.ErrorIs(t, err, ErrNotFound)
+		require.Equal(t, 1, calls)
+		require.NoError(t, reader.UseDatabase(ctx, NewUseDatabaseOption("default")))
+	}
 }

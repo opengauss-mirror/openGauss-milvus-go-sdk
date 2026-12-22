@@ -30,11 +30,11 @@ func TestBinarySchemaUsesFixedBitStorageAndNullable(t *testing.T) {
 		schema := entity.NewSchema().WithField(entity.NewField().WithName("id").WithDataType(entity.FieldTypeInt64).WithIsPrimaryKey(true)).WithField(field)
 		got, columns, err := validateSchema(schema.ProtoMessage())
 		require.Falsef(t, err != nil, "%v %v", nullable, err)
-		wantColumn := `"v" pg_catalog.bit(16)`
+		wantColumn := `"f101" pg_catalog.bit(16)`
 		if !nullable {
 			wantColumn += " NOT NULL"
 		}
-		if columns[3] != wantColumn || got.Fields[1].DataType != entity.FieldTypeBinaryVector || got.Fields[1].Nullable != nullable {
+		if columns[5] != wantColumn || got.Fields[1].DataType != entity.FieldTypeBinaryVector || got.Fields[1].Nullable != nullable {
 			t.Fatal(columns, got.Fields[1])
 		}
 		field.WithDefaultValueString("0000000000000000")

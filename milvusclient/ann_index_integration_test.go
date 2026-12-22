@@ -39,7 +39,6 @@ import (
 	official "github.com/milvus-io/milvus/client/v3/milvusclient"
 )
 
-const annTestMarker = "opengauss-milvus-sdk:ann-index:v1"
 const annTestRows = 256
 
 type annTestMetadata struct{ Name, Field, Type, Metric, Execution, Physical, BuildParams string }
@@ -121,9 +120,11 @@ func annTestReadMetadata(t *testing.T, c *Client, name string) (annTestMetadata,
 	t.Helper()
 	var raw string
 	require.NoError(t, c.db.QueryRowContext(context.Background(), "SELECT indexes FROM "+c.relation(catalogName)+" WHERE name=$1", name).Scan(&raw))
-	definitions := map[string]annTestMetadata{}
+	definitions := map[string]storedIndex{}
 	require.NoError(t, json.Unmarshal([]byte(raw), &definitions))
-	meta, ok := definitions["vector"]
+	v, ok := definitions["102"]
+	require.NotNil(t, v.Physical)
+	meta := annTestMetadata{Name: v.Name, Field: "vector", Type: v.Type, Metric: v.Metric, Execution: v.Mode, Physical: *v.Physical, BuildParams: canonicalBM25BuildParams(v.Params)}
 	if !ok || meta.Name != "nearest" || meta.Field != "vector" || meta.Physical == "" {
 		t.Fatalf("missing owned physical metadata: %s", raw)
 	}
@@ -148,7 +149,7 @@ func annTestCatalogIndex(t *testing.T, c *Client, physical string) annTestCatalo
  JOIN pg_catalog.pg_attribute a ON a.attrelid=t.oid AND a.attnum=i.indkey[0]
  JOIN pg_catalog.pg_opclass op ON op.oid=i.indclass[0] JOIN pg_catalog.pg_namespace onsp ON onsp.oid=op.opcnamespace
  JOIN pg_catalog.pg_am am ON am.oid=ix.relam
- WHERE tn.nspname=$1 AND t.relname=$2 AND a.attname='vector' AND am.amname IN ('hnsw','ivfflat')`
+ WHERE tn.nspname=$1 AND t.relname=$2 AND a.attname='f102' AND am.amname IN ('hnsw','ivfflat')`
 	rows, err := c.db.QueryContext(context.Background(), query, c.schema, physical)
 	require.NoError(t, err)
 	defer rows.Close()
@@ -187,7 +188,7 @@ func annTestAssertCatalog(t *testing.T, c *Client, name, physical, requestType, 
 	if resolved == "" {
 		resolved = meta.Type
 	}
-	if meta.Type != requestType || resolved != execution || actual.Name != meta.Physical || actual.Namespace != c.schema || actual.Table != physical || actual.Field != "vector" || actual.Method != method || actual.OpClass != opclass || actual.OpNamespace != "pg_catalog" || !actual.Valid || actual.Columns != 1 || !actual.SameRole || !actual.Marker.Valid || actual.Marker.String != annTestMarker || !reflect.DeepEqual(annTestOptions(actual.Options), options) {
+	if meta.Type != requestType || resolved != execution || actual.Name != meta.Physical || actual.Namespace != c.schema || actual.Table != physical || actual.Field != "f102" || actual.Method != method || actual.OpClass != opclass || actual.OpNamespace != "pg_catalog" || !actual.Valid || actual.Columns != 1 || !actual.SameRole || !actual.Marker.Valid || actual.Marker.String != physicalIndexMarker(physical, 102) || !reflect.DeepEqual(annTestOptions(actual.Options), options) {
 		t.Fatalf("metadata=%+v physical=%+v options=%v", meta, actual, options)
 	}
 	description, err := c.DescribeIndex(context.Background(), official.NewDescribeIndexOption(name, "nearest"))
@@ -257,7 +258,7 @@ func annTestRawPlan(t *testing.T, c *Client, name, indexName, queryText string, 
 			for i := range batch {
 				batch[i] = searchVectorInput{text: queryText, cast: cast}
 			}
-			query, bound, err := searchVectorBatchSQL(c.relation(record.physical), "vector", string(metric), scanFields,
+			query, bound, err := searchVectorBatchSQL(c.relation(record.physical), "f102", string(metric), scanFields,
 				filter, args, batch, searchParameters{topK: 5}, searchRangeSpec{metric: string(metric)}, true)
 			if err != nil {
 				return err
@@ -416,6 +417,22 @@ func TestANNPhysicalAutoMapping(t *testing.T) {
 		})
 	}
 }
+func TestANNCreateRejectsChangedVectorDimension(t *testing.T) {
+	c := integrationClient(t)
+	ctx := context.Background()
+	const name = "ann_dimension_drift"
+	physical := annTestCreateCollection(t, c, name, entity.FieldTypeFloatVector)
+	require.NoError(t, c.TruncateCollection(ctx, NewTruncateCollectionOption(name)))
+	alter := "ALTER TABLE " + c.relation(physical) + " ALTER COLUMN f102 TYPE vector"
+	_, err := c.db.ExecContext(ctx, alter+"(4)")
+	require.NoError(t, err)
+	_, err = c.CreateIndex(ctx, official.NewCreateIndexOption(name, "vector", index.NewHNSWIndex(entity.L2, 8, 32)))
+	_, restoreErr := c.db.ExecContext(ctx, alter+"(3)")
+	require.NoError(t, restoreErr)
+	require.ErrorIs(t, err, ErrConflict)
+	require.Zero(t, annTestPhysicalCount(t, c, physical))
+}
+
 func TestANNPhysicalMetadataFailureRollsBackCreate(t *testing.T) {
 	c := integrationClient(t)
 	name := "ann_create_rollback"
@@ -457,7 +474,7 @@ func TestANNPhysicalOwnershipMarkerAndRedirectProtectDrop(t *testing.T) {
 	relation := c.relation(meta.Physical)
 	t.Cleanup(func() {
 		if annTestRelationExists(t, c, meta.Physical) {
-			if _, err := c.db.ExecContext(context.Background(), "COMMENT ON INDEX "+relation+" IS "+pq.QuoteLiteral(annTestMarker)); err != nil {
+			if _, err := c.db.ExecContext(context.Background(), "COMMENT ON INDEX "+relation+" IS "+pq.QuoteLiteral(physicalIndexMarker(physical, 102))); err != nil {
 				t.Error(err)
 			}
 		}
@@ -474,11 +491,11 @@ func TestANNPhysicalOwnershipMarkerAndRedirectProtectDrop(t *testing.T) {
 	if !annTestRelationExists(t, c, meta.Physical) {
 		t.Fatal("foreign-marked index deleted")
 	}
-	if _, err := c.db.ExecContext(ctx, "COMMENT ON INDEX "+relation+" IS "+pq.QuoteLiteral(annTestMarker)); err != nil {
+	if _, err := c.db.ExecContext(ctx, "COMMENT ON INDEX "+relation+" IS "+pq.QuoteLiteral(physicalIndexMarker(physical, 102))); err != nil {
 		t.Fatal(err)
 	}
 	external := "ann_external_label_index"
-	if _, err := c.db.ExecContext(ctx, "CREATE INDEX "+pq.QuoteIdentifier(external)+" ON "+c.relation(physical)+` ("label")`); err != nil {
+	if _, err := c.db.ExecContext(ctx, "CREATE INDEX "+pq.QuoteIdentifier(external)+" ON "+c.relation(physical)+` ("f101")`); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -488,7 +505,7 @@ func TestANNPhysicalOwnershipMarkerAndRedirectProtectDrop(t *testing.T) {
 	})
 	var definitions map[string]map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal([]byte(before), &definitions))
-	definitions["vector"]["Physical"], _ = json.Marshal(external)
+	definitions["102"]["physicalName"], _ = json.Marshal(external)
 	tampered, err := json.Marshal(definitions)
 	require.NoError(t, err)
 	if _, err = c.db.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET indexes=$1 WHERE name=$2", string(tampered), name); err != nil {
@@ -533,7 +550,7 @@ func TestANNPhysicalFieldAndDatabaseDropProtection(t *testing.T) {
 		t.Fatal("vector field drop accepted", err)
 	}
 	external := c.relation("ann_drop_guard_external")
-	if _, err := c.db.ExecContext(ctx, "CREATE INDEX "+pq.QuoteIdentifier("ann_drop_guard_external")+" ON "+c.relation(physical)+` ("label")`); err != nil {
+	if _, err := c.db.ExecContext(ctx, "CREATE INDEX "+pq.QuoteIdentifier("ann_drop_guard_external")+" ON "+c.relation(physical)+` ("f101")`); err != nil {
 		t.Fatal(err)
 	}
 	externalExists := true
@@ -582,7 +599,7 @@ func TestANNPhysicalSearchRejectsTamperedExecutionRoute(t *testing.T) {
 			require.NoError(t, err)
 			// Change only Type. Keep the original Physical, Execution and
 			// BuildParams so an ANN definition cannot become an implicit FLAT.
-			definitions["vector"]["Type"] = encoded
+			definitions["102"]["indexType"] = encoded
 			tampered, err := json.Marshal(definitions)
 			require.NoError(t, err)
 			t.Cleanup(func() {
@@ -695,20 +712,20 @@ func TestANNPhysicalSearchSettingsRestoreSuccessAndSQLFailure(t *testing.T) {
 	broken := false
 	t.Cleanup(func() {
 		if broken {
-			if _, err := c.db.ExecContext(context.Background(), "ALTER TABLE "+relation+` RENAME COLUMN "label_broken" TO "label"`); err != nil {
+			if _, err := c.db.ExecContext(context.Background(), "ALTER TABLE "+relation+` RENAME COLUMN "label_broken" TO "f101"`); err != nil {
 				t.Error(err)
 			}
 		}
 	})
 	// Keep the indexed vector intact; force a real SQL projection error after SET LOCAL.
-	if _, err := c.db.ExecContext(ctx, "ALTER TABLE "+relation+` RENAME COLUMN "label" TO "label_broken"`); err != nil {
+	if _, err := c.db.ExecContext(ctx, "ALTER TABLE "+relation+` RENAME COLUMN "f101" TO "label_broken"`); err != nil {
 		t.Fatal(err)
 	}
 	broken = true
 	err := annTestSearch(c, ctx, name, entity.FieldTypeFloatVector, entity.L2, index.NewHNSWAnnParam(ef))
 	annTestSQLState(t, err, "42703")
 	annTestAssertSessions(t, c, before)
-	if _, err = c.db.ExecContext(ctx, "ALTER TABLE "+relation+` RENAME COLUMN "label_broken" TO "label"`); err != nil {
+	if _, err = c.db.ExecContext(ctx, "ALTER TABLE "+relation+` RENAME COLUMN "label_broken" TO "f101"`); err != nil {
 		t.Fatal(err)
 	}
 	broken = false
@@ -821,4 +838,52 @@ func TestANNPhysicalUnsupportedParamsDoNotCommit(t *testing.T) {
 	if err != nil || len(definitions) != 0 {
 		t.Fatal("rejected sparse AUTO left metadata", definitions, err)
 	}
+}
+
+func TestFloat16HNSWExpression(t *testing.T) {
+	c := integrationClient(t)
+	ctx := context.Background()
+	for _, dim := range []int{2000, 2001, 4000} {
+		for _, metric := range []entity.MetricType{entity.L2, entity.IP, entity.COSINE} {
+			name := fmt.Sprintf("half_%d_%s", dim, metric)
+			t.Run(name, func(t *testing.T) {
+				schema := entity.NewSchema().WithName(name).
+					WithField(entity.NewField().WithName("id").WithDataType(entity.FieldTypeInt64).WithIsPrimaryKey(true)).
+					WithField(entity.NewField().WithName("vector").WithDataType(entity.FieldTypeFloat16Vector).WithDim(int64(dim)))
+				require.NoError(t, c.CreateCollection(ctx, official.NewCreateCollectionOption(name, schema)))
+				cleanupSQLCollection(t, c, name, 60*time.Second)
+				x, y := make(entity.FloatVector, dim), make(entity.FloatVector, dim)
+				x[0], y[1] = 1, 1
+				q := x.ToFloat16Vector()
+				_, err := c.Insert(ctx, official.NewColumnBasedInsertOption(name, column.NewColumnInt64("id", []int64{7, 9}), column.NewColumnFloat16Vector("vector", dim, [][]byte{q, y.ToFloat16Vector()})))
+				require.NoError(t, err)
+				annTestCreateIndex(t, c, name, index.NewHNSWIndex(metric, 16, 64))
+				annTestLoad(t, c, name)
+				hits, err := c.Search(ctx, official.NewSearchOption(name, 1, []entity.Vector{q}).WithANNSField("vector"))
+				require.NoError(t, err)
+				require.Len(t, hits, 1)
+				id, err := hits[0].IDs.GetAsInt64(0)
+				require.NoError(t, err)
+				require.Equal(t, int64(7), id)
+			})
+		}
+	}
+}
+
+func TestDropCollectionWithMissingANNIndex(t *testing.T) {
+	ctx := context.Background()
+	c := integrationClient(t)
+	const name = "missing_ann_cleanup"
+	annTestCreateCollection(t, c, name, entity.FieldTypeFloatVector)
+	annTestCreateIndex(t, c, name, index.NewHNSWIndex(entity.L2, 16, 64))
+	meta, _ := annTestReadMetadata(t, c, name)
+	relation := c.relation(meta.Physical)
+	_, err := c.db.ExecContext(ctx, "DROP INDEX "+relation)
+	require.NoError(t, err)
+	_, err = c.db.ExecContext(ctx, "CREATE TABLE "+relation+" (sentinel integer)")
+	require.NoError(t, err)
+	require.ErrorIs(t, c.DropCollection(ctx, NewDropCollectionOption(name)), ErrConflict)
+	_, err = c.db.ExecContext(ctx, "DROP TABLE "+relation+" RESTRICT")
+	require.NoError(t, err)
+	require.NoError(t, c.DropCollection(ctx, NewDropCollectionOption(name)))
 }

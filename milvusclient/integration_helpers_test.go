@@ -112,7 +112,7 @@ func schemaCatalogSnapshot(t *testing.T, c *Client) [][]string {
 	queries := []string{
 		"SELECT r.relname,r.relkind::text FROM pg_catalog.pg_class r JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace WHERE n.nspname=$1 ORDER BY r.relname",
 		"SELECT name,physical_name,indexes,loaded::text FROM " + c.relation(catalogName) + " ORDER BY name",
-		"SELECT collection_physical,name,loaded::text FROM " + c.relation(partitionCatalogName) + " ORDER BY collection_physical,name",
+		"SELECT physical_name,name,definition FROM " + c.relation(catalogName) + " ORDER BY physical_name,name",
 	}
 	result := make([][]string, len(queries))
 	for i, query := range queries {

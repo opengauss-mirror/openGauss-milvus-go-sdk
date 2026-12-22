@@ -18,7 +18,7 @@ package milvusclient
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+
 	"fmt"
 	"github.com/milvus-io/milvus-proto/go-api/v3/commonpb"
 	"github.com/milvus-io/milvus-proto/go-api/v3/milvuspb"
@@ -59,11 +59,17 @@ func (c *Client) ListIndexes(ctx context.Context, option ListIndexOption, callOp
 	}
 	names := []string{}
 	err := c.withCollection(ctx, "ListIndexes", true, req.CollectionName, false, func(tx *sql.Tx, record *collectionRecord) error {
+		selected := make(map[string]indexDefinition)
 		for _, def := range record.indexes {
 			description := &milvuspb.IndexDescription{IndexName: def.Name, FieldName: def.Field, Params: entity.MapKvPairs(def.params())}
 			if option.Matches(description) {
+				selected[def.Field] = def
 				names = append(names, def.Name)
 			}
+		}
+		if err := c.verifyIndexes(ctx, tx, record, selected, true); err != nil {
+			names = nil
+			return err
 		}
 		sort.Strings(names)
 		return nil
@@ -80,6 +86,9 @@ func (c *Client) DescribeIndex(ctx context.Context, option DescribeIndexOption, 
 		var err error
 		for _, def := range record.indexes {
 			if def.Name == req.IndexName {
+				if err = c.verifyIndexes(ctx, tx, record, map[string]indexDefinition{def.Field: def}, true); err != nil {
+					return err
+				}
 				var count int64
 				if err = c.lockCollectionTable(ctx, tx, record.physical, "ACCESS SHARE"); err != nil {
 					return err
@@ -118,6 +127,11 @@ func (c *Client) DropIndex(ctx context.Context, option DropIndexOption, callOpti
 		if key == "" {
 			return ErrNotFound
 		}
+		if selected.Physical != "" {
+			if _, err = c.lockCollectionTableOID(ctx, tx, record.physical, "ACCESS EXCLUSIVE"); err != nil {
+				return err
+			}
+		}
 		if isBM25GeneratedField(record.collection.Schema, selected.Field) || selected.Metric == "BM25" || selected.Execution == "BM25" {
 			function, spec, err := storedBM25Index(record, selected)
 			if err != nil {
@@ -130,11 +144,11 @@ func (c *Client) DropIndex(ctx context.Context, option DropIndexOption, callOpti
 			return err
 		}
 		delete(record.indexes, key)
-		data, err := json.Marshal(record.indexes)
+		data, err := encodeIndexes(record.indexes, record.collection.Schema)
 		if err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET indexes=$1 WHERE physical_name=$2", string(data), record.physical)
+		_, err = tx.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET indexes=$1 WHERE physical_name=$2", data, record.physical)
 		return err
 	})
 }

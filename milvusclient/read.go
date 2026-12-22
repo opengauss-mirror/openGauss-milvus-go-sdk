@@ -87,7 +87,7 @@ func textProjectionField(field *entity.Field) string {
 	if field.TypeParams[dynamicProjection] != "" {
 		return `"_og_dynamic"::text`
 	}
-	name := pq.QuoteIdentifier(field.Name)
+	name := pq.QuoteIdentifier(fieldColumn(field))
 	switch field.DataType {
 	case entity.FieldTypeFloat:
 		return "pg_catalog.encode(pg_catalog.float4send(" + name + "),'hex')"
@@ -135,7 +135,7 @@ func compileQueryPredicate(schema *entity.Schema, option QueryOption, req *milvu
 	for i := range params {
 		params[i] = fmt.Sprintf("$%d", i+1)
 	}
-	return pq.QuoteIdentifier(field.Name) + " IN (" + strings.Join(params, ",") + ")", ids.values, nil
+	return pq.QuoteIdentifier(fieldColumn(field)) + " IN (" + strings.Join(params, ",") + ")", ids.values, nil
 }
 
 func (c *Client) Query(ctx context.Context, option QueryOption, callOptions ...grpc.CallOption) (ResultSet, error) {
@@ -215,7 +215,7 @@ func (c *Client) Query(ctx context.Context, option QueryOption, callOptions ...g
 		if err != nil {
 			return err
 		}
-		pk := pq.QuoteIdentifier(record.collection.Schema.PKField().Name)
+		pk := pq.QuoteIdentifier(fieldColumn(record.collection.Schema.PKField()))
 		args = append(args, limit, offset)
 		query := "SELECT " + textProjection(fields) + " FROM (SELECT DISTINCT ON (" + pk + ") * FROM " + c.relation(record.physical) + " WHERE NOT \"_og_deleted\" AND (" + filter + ") ORDER BY " + pk + ",\"_og_row_id\" DESC) current_rows ORDER BY current_rows." + pk + fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)-1, len(args))
 		rows, err := tx.QueryContext(ctx, query, args...)

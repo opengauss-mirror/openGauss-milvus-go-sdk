@@ -422,7 +422,7 @@ func TestReadOnlyMinimalPrivilegesFullMatrix(t *testing.T) {
 	require.NoError(t, writer.CreateDatabase(ctx, NewCreateDatabaseOption("db_ro_empty")))
 	emptyPhys := logicalPhysicalSchema(t, writer, "db_ro_empty")
 	// Drop catalog tables in db_ro_empty so we test a genuinely empty non-default schema.
-	for _, tbl := range []string{partitionCatalogName, aliasCatalogName, catalogName} {
+	for _, tbl := range []string{aliasCatalogName, catalogName} {
 		_, err = writer.db.ExecContext(ctx, "DROP TABLE "+schemaRelation(emptyPhys, tbl)+" RESTRICT")
 		require.NoError(t, err)
 	}
@@ -528,9 +528,8 @@ func TestReadPathsHandleMissingOptionalMetadataTables(t *testing.T) {
 	writer, reader, schema, _ := setupReadOnlyRootSchema(t, ctx, writerDSN, readerDSN, "ro_opt")
 	setupReadOnlyRichCollection(t, writer, "opt_items", "opt_alias")
 
-	// Drop optional alias and partition catalogs; leave collection catalog intact.
-	// Also _og_milvus_databases was never created in this root schema.
-	for _, tbl := range []string{aliasCatalogName, partitionCatalogName} {
+	// Drop the optional alias and database catalogs; partition state remains in definition.
+	for _, tbl := range []string{aliasCatalogName, databaseCatalogName} {
 		_, err := writer.db.ExecContext(ctx, "DROP TABLE "+schemaRelation(schema, tbl)+" RESTRICT")
 		require.NoError(t, err)
 	}
@@ -559,9 +558,9 @@ func TestReadPathsHandleMissingOptionalMetadataTables(t *testing.T) {
 
 	parts, err := reader.ListPartitions(ctx, NewListPartitionOption("opt_items"))
 	require.NoError(t, err)
-	require.Equal(t, []string{defaultPartitionName}, parts)
+	require.Equal(t, []string{defaultPartitionName, "p1"}, parts)
 
-	for part, want := range map[string]bool{defaultPartitionName: true, "p1": false} {
+	for part, want := range map[string]bool{defaultPartitionName: true, "p1": true} {
 		got, err := reader.HasPartition(ctx, NewHasPartitionOption("opt_items", part))
 		require.NoError(t, err)
 		require.Equal(t, want, got, part)
@@ -570,12 +569,13 @@ func TestReadPathsHandleMissingOptionalMetadataTables(t *testing.T) {
 	defState, err := reader.GetLoadState(ctx, NewGetLoadStateOption("opt_items", defaultPartitionName))
 	require.NoError(t, err)
 	require.Equal(t, entity.LoadStateLoaded, defState.State)
-	_, err = reader.GetLoadState(ctx, NewGetLoadStateOption("opt_items", "p1"))
-	require.ErrorIs(t, err, ErrNotFound)
+	state, err := reader.GetLoadState(ctx, NewGetLoadStateOption("opt_items", "p1"))
+	require.NoError(t, err)
+	require.Equal(t, entity.LoadStateLoaded, state.State)
 
 	qRes, err := reader.Query(ctx, NewQueryOption("opt_items").WithFilter("id > 0").WithOutputFields("id"))
 	require.NoError(t, err)
-	require.Equal(t, 2, qRes.Len(), "without partition catalog, reads scope to _default only")
+	require.Equal(t, 3, qRes.Len(), "partitions survive loss of optional catalogs")
 
 	bm25Res, err := reader.Search(ctx, NewSearchOption("opt_items", 2, []entity.Vector{entity.Text("opengauss vector")}).WithANNSField("sparse_bm25"))
 	require.NoError(t, err)
@@ -595,7 +595,7 @@ func TestReadPathsHandleMissingOptionalMetadataTables(t *testing.T) {
 	require.NoError(t, err)
 	defer freshWriter.Close(context.Background())
 	require.NoError(t, freshWriter.CreateCollection(ctx, NewCreateCollectionOption("opt_second", testSchema())))
-	for _, tbl := range []string{catalogName, aliasCatalogName, partitionCatalogName} {
+	for _, tbl := range []string{catalogName, aliasCatalogName, databaseCatalogName} {
 		require.True(t, relationExists(t, freshWriter, schema, tbl), "CreateCollection must ensure %s exists", tbl)
 	}
 }

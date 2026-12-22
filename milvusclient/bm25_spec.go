@@ -78,7 +78,7 @@ func normalizeBM25SchemaWithFieldRule(schema *schemapb.CollectionSchema, assigne
 	if !validField(input) || !validField(output) || input == output {
 		return nil, zero, fmt.Errorf("%w: BM25 function fields", ErrInvalidArgument)
 	}
-	if function.Id != 0 || (!assigned && (len(function.InputFieldIds) != 0 || len(function.OutputFieldIds) != 0)) {
+	if (function.Id != 0 && (!assigned || function.Id != 1000)) || (!assigned && (len(function.InputFieldIds) != 0 || len(function.OutputFieldIds) != 0)) {
 		return nil, zero, fmt.Errorf("%w: untrusted function IDs", ErrInvalidArgument)
 	}
 	for _, pair := range function.Params {
@@ -141,7 +141,7 @@ func normalizeBM25SchemaWithFieldRule(schema *schemapb.CollectionSchema, assigne
 				}
 			}
 		}
-		if err := validateBM25DefaultWire(field); err != nil {
+		if err := validateDefaultWire(field); err != nil {
 			return nil, zero, err
 		}
 	}
@@ -169,7 +169,7 @@ func normalizeBM25SchemaWithFieldRule(schema *schemapb.CollectionSchema, assigne
 	return normalized, spec, nil
 }
 
-func validateBM25DefaultWire(field *schemapb.FieldSchema) error {
+func validateDefaultWire(field *schemapb.FieldSchema) error {
 	value := field.DefaultValue
 	if value == nil {
 		return nil
@@ -242,12 +242,11 @@ func parseBM25IndexSpec(function bm25FunctionSpec, field *schemapb.FieldSchema, 
 		}
 	}
 	if text, present := params["drop_ratio_build"]; present {
-		ratio, err := bm25WireNumber(text)
-		if err != nil {
-			return zero, fmt.Errorf("%w: BM25 drop ratio", ErrInvalidArgument)
+		if !json.Valid([]byte(text)) {
+			return zero, ErrInvalidArgument
 		}
-		if ratio != 0 {
-			return zero, fmt.Errorf("%w: BM25 coordinate pruning", ErrUnsupported)
+		if err := parseSparseBuildRatio(text); err != nil {
+			return zero, err
 		}
 	}
 	requested := make(map[string]string, len(params))

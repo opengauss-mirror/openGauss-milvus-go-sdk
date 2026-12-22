@@ -131,7 +131,7 @@ func hybridHydrationSQL(relation string, pk *entity.Field, fields []*entity.Fiel
 		parameters[i] = "$" + strconv.Itoa(len(args))
 		ordering[i] = "WHEN " + parameters[i] + " THEN " + strconv.Itoa(i)
 	}
-	key := pq.QuoteIdentifier(pk.Name)
+	key := pq.QuoteIdentifier(fieldColumn(pk))
 	allFields := append([]*entity.Field{pk}, fields...)
 	// The caller already selected fused hits. Hydrate their latest currently
 	// visible physical version without retaining any individual route filter.
@@ -154,7 +154,7 @@ func (c *Client) hydrateHybridTx(ctx context.Context, tx *sql.Tx, record *collec
 	if len(fields) == 0 || len(hits) == 0 {
 		return assembleHybridResult(pk, fields, hits, nil)
 	}
-	if tx == nil || !validName(record.physical) {
+	if tx == nil || !validPhysicalName(record.physical) {
 		return ResultSet{}, ErrInvalidArgument
 	}
 	query, args, err := hybridHydrationSQL(c.relation(record.physical), pk, fields, partitions, hits)

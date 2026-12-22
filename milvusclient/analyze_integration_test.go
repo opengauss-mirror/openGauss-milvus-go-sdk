@@ -74,7 +74,7 @@ func TestAnalyzeCollectionRefreshesStatisticsBeforeLoadInCurrentDatabase(t *test
 	hasStatistics := func() bool {
 		t.Helper()
 		var found bool
-		require.NoError(t, c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stats WHERE schemaname=$1 AND tablename=$2 AND attname='id')`, schema, physical).Scan(&found))
+		require.NoError(t, c.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_catalog.pg_stats WHERE schemaname=$1 AND tablename=$2 AND attname='f100')`, schema, physical).Scan(&found))
 		return found
 	}
 	startingStatistics := hasStatistics()
@@ -106,7 +106,7 @@ func TestAnalyzeCollectionRefreshesStatisticsBeforeLoadInCurrentDatabase(t *test
 	require.Falsef(t, c.db.Stats().InUse != 0, "%v", "AnalyzeCollection retained the only pooled connection")
 }
 
-func TestAnalyzeCollectionIgnoresClearedCommentAndRejectsMissingTable(t *testing.T) {
+func TestAnalyzeCollectionRejectsClearedCommentAndMissingTable(t *testing.T) {
 	c := integrationClient(t)
 	ctx := context.Background()
 	const collection = "analyze_missing_table"
@@ -117,9 +117,7 @@ func TestAnalyzeCollectionIgnoresClearedCommentAndRejectsMissingTable(t *testing
 	if _, err := c.db.ExecContext(ctx, "COMMENT ON TABLE "+table+" IS NULL"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.AnalyzeCollection(ctx, collection); err != nil {
-		t.Fatalf("AnalyzeCollection should not depend on per-op obj_description comparison: %v", err)
-	}
+	require.ErrorIs(t, c.AnalyzeCollection(ctx, collection), ErrConflict)
 	if _, err := c.db.ExecContext(ctx, "DROP TABLE "+table+" RESTRICT"); err != nil {
 		t.Fatal(err)
 	}

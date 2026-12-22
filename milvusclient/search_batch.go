@@ -93,6 +93,9 @@ func searchVectorBatchSQL(relation, vectorName, metric string, fields []*entity.
 	}
 	args = append(args, value)
 	field := pq.QuoteIdentifier(vectorName)
+	if ann && strings.HasPrefix(batch[0].cast, "::pg_catalog.halfvec(") {
+		field = "(" + field + batch[0].cast + ")"
+	}
 	score, raw, err := vectorDistanceExpressions(metric, field, parameter, text, ann)
 	if err != nil {
 		return "", nil, err

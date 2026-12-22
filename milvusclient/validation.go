@@ -43,7 +43,7 @@ func requestKeyValues(values []*commonpb.KeyValuePair) (map[string]string, error
 	return result, nil
 }
 
-var namePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
+var namePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,254}$`)
 
 var filterReservedFieldNames = map[string]struct{}{
 	"and":    {},
@@ -58,6 +58,8 @@ var filterReservedFieldNames = map[string]struct{}{
 	"false":  {},
 	"exists": {},
 }
+
+func validPhysicalName(name string) bool { return len(name) <= 63 && validName(name) }
 
 func validName(name string) bool { return namePattern.MatchString(name) }
 
@@ -113,6 +115,14 @@ func onlyFields(message proto.Message, names ...protoreflect.Name) error {
 		return fmt.Errorf("%w: nil request", ErrInvalidArgument)
 	}
 	reflected := message.ProtoReflect()
+	if len(reflected.GetUnknown()) > 0 {
+		return fmt.Errorf("%w: unknown protobuf fields", ErrUnsupported)
+	}
+	return knownFieldsOnly(reflected, names...)
+}
+
+// Stored schemas may carry opaque extensions, but known flags must be supported.
+func knownFieldsOnly(reflected protoreflect.Message, names ...protoreflect.Name) error {
 	var unsupported protoreflect.Name
 	reflected.Range(func(field protoreflect.FieldDescriptor, _ protoreflect.Value) bool {
 		if !slices.Contains(names, field.Name()) {
@@ -123,9 +133,6 @@ func onlyFields(message proto.Message, names ...protoreflect.Name) error {
 	})
 	if unsupported != "" {
 		return fmt.Errorf("%w: %s.%s", ErrUnsupported, reflected.Descriptor().Name(), unsupported)
-	}
-	if len(reflected.GetUnknown()) > 0 {
-		return fmt.Errorf("%w: unknown protobuf fields", ErrUnsupported)
 	}
 	return nil
 }

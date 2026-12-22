@@ -51,7 +51,8 @@ func TestNullableJSONSchema(t *testing.T) {
 	schema := scalarSchema().WithField(entity.NewField().WithName("payload").WithDataType(entity.FieldTypeJSON).WithNullable(true))
 	_, ddl, err := validateSchema(schema.ProtoMessage())
 	require.NoError(t, err)
-	require.Falsef(t, ddl[len(ddl)-1] != `"payload" JSONB`, "%v", ddl)
+	require.Contains(t, ddl, `"f102" JSONB`)
+	require.Contains(t, ddl, `"_og_dynamic" JSONB NOT NULL DEFAULT '{}'::jsonb`)
 }
 func TestArraySchema(t *testing.T) {
 	schema := scalarSchema().WithField(entity.NewField().WithName("tags").WithDataType(entity.FieldTypeArray).WithElementType(entity.FieldTypeVarChar).WithMaxCapacity(4).WithMaxLength(16))

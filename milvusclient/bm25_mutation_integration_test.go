@@ -148,9 +148,9 @@ func (f *bm25MutationFixture) snapshot(t *testing.T) [][][]sql.NullString {
 	t.Helper()
 	record := f.record(t)
 	definition := record.indexes[f.generated]
-	projection := `"_og_row_id"::text,"_og_deleted"::text,` + pq.QuoteIdentifier(f.pk) + `::text,` + pq.QuoteIdentifier(f.text) + `::text,"_og_partition"::text`
+	projection := `"_og_row_id"::text,"_og_deleted"::text,` + pq.QuoteIdentifier("f100") + `::text,` + pq.QuoteIdentifier("f101") + `::text,"_og_partition"::text`
 	if f.extras {
-		projection += `,"payload"::text,"numbers"::text`
+		projection += `,"f103"::text,"f104"::text`
 	}
 	queries := []string{
 		"SELECT " + projection + " FROM " + f.c.relation(f.physical) + ` ORDER BY "_og_row_id"`,
@@ -188,7 +188,7 @@ func (f *bm25MutationFixture) freshOracle(t *testing.T, queries []string) [][]bm
 			"SET LOCAL bm25_k1=1.2", "SET LOCAL bm25_b=0.75",
 			"SET LOCAL enable_bm25_taat=on", "SET LOCAL enable_bm25_global_idf=off", "SET LOCAL enable_seqscan=off",
 			"CREATE TABLE " + reference + ` ("_og_row_id" BIGINT PRIMARY KEY,"_og_text" TEXT NOT NULL)`,
-			"INSERT INTO " + reference + ` SELECT "_og_row_id",` + pq.QuoteIdentifier(f.text) + "::text FROM " + f.c.relation(f.physical) + ` WHERE NOT "_og_deleted" AND ` + pq.QuoteIdentifier(f.text) + " IS NOT NULL",
+			"INSERT INTO " + reference + ` SELECT "_og_row_id",` + pq.QuoteIdentifier("f101") + "::text FROM " + f.c.relation(f.physical) + ` WHERE NOT "_og_deleted" AND ` + pq.QuoteIdentifier("f101") + " IS NOT NULL",
 			"CREATE INDEX " + pq.QuoteIdentifier(source+"_idx") + " ON " + reference + ` USING bm25 ("_og_text")`,
 		} {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
@@ -197,7 +197,7 @@ func (f *bm25MutationFixture) freshOracle(t *testing.T, queries []string) [][]bm
 		}
 		err := func() error {
 			for i, text := range queries {
-				query := `WITH candidates AS (SELECT "_og_row_id","_og_text" <&> $1::text AS score FROM ` + reference + ` ORDER BY score DESC LIMIT 50) SELECT source.` + pq.QuoteIdentifier(f.pk) + `,pg_catalog.encode(pg_catalog.float8send(candidates.score::float8),'hex') FROM candidates JOIN ` + f.c.relation(f.physical) + ` source ON source."_og_row_id"=candidates."_og_row_id" ORDER BY candidates.score DESC,candidates."_og_row_id" DESC`
+				query := `WITH candidates AS (SELECT "_og_row_id","_og_text" <&> $1::text AS score FROM ` + reference + ` ORDER BY score DESC LIMIT 50) SELECT source.` + pq.QuoteIdentifier("f100") + `,pg_catalog.encode(pg_catalog.float8send(candidates.score::float8),'hex') FROM candidates JOIN ` + f.c.relation(f.physical) + ` source ON source."_og_row_id"=candidates."_og_row_id" ORDER BY candidates.score DESC,candidates."_og_row_id" DESC`
 				rows, err := tx.QueryContext(ctx, query, text)
 				if err != nil {
 					return err
@@ -244,7 +244,7 @@ func (f *bm25MutationFixture) freshOracle(t *testing.T, queries []string) [][]bm
 }
 func (f *bm25MutationFixture) assertCorpusAndSearch(t *testing.T) {
 	t.Helper()
-	text := pq.QuoteIdentifier(f.text)
+	text := pq.QuoteIdentifier("f101")
 	source := `SELECT "_og_row_id",` + text + "::text FROM " + f.c.relation(f.physical) + ` WHERE NOT "_og_deleted" AND ` + text + " IS NOT NULL"
 	corpus := `SELECT "_og_row_id","_og_text" FROM ` + f.c.relation(bm25CorpusName(f.physical))
 	var equal bool
@@ -524,7 +524,7 @@ func TestBM25SQLPublicSourceViewProtectsCorpusAndDropCleanup(t *testing.T) {
 	f.insert(t, []int64{1, 2}, []string{"database vector search", "database transaction"}, "")
 	f.indexAndLoad(t)
 	view := f.name + "_source_guard"
-	if _, err := c.db.ExecContext(ctx, "CREATE VIEW "+c.relation(view)+` AS SELECT "id","text" FROM `+c.relation(f.physical)); err != nil {
+	if _, err := c.db.ExecContext(ctx, "CREATE VIEW "+c.relation(view)+` AS SELECT "f100","f101" FROM `+c.relation(f.physical)); err != nil {
 		t.Fatal(err)
 	}
 	f.views = append(f.views, view)
@@ -824,4 +824,62 @@ func TestBM25SQLSettingsGuardRestoresWithinTransaction(t *testing.T) {
 	require.Equal(t, prior, read())
 	require.NoError(t, withBM25SettingsTx(ctx, tx, spec, search))
 	require.Equal(t, prior, read())
+}
+
+func TestTruncateRejectsReplacedTable(t *testing.T) {
+	c := integrationClient(t)
+	f := bm25MutationNew(t, c, false, false)
+	ctx := context.Background()
+	table := c.relation(f.physical)
+	_, err := c.db.ExecContext(ctx, "ALTER TABLE "+table+" RENAME TO "+f.physical+"_saved")
+	require.NoError(t, err)
+	defer func() {
+		_, err := c.db.ExecContext(ctx, "ALTER TABLE "+c.relation(f.physical+"_saved")+" RENAME TO "+f.physical)
+		require.NoError(t, err)
+	}()
+	_, err = c.db.ExecContext(ctx, "CREATE TABLE "+table+" (sentinel integer)")
+	require.NoError(t, err)
+	defer func() {
+		_, err := c.db.ExecContext(ctx, "DROP TABLE "+table+" RESTRICT")
+		require.NoError(t, err)
+	}()
+	_, err = c.db.ExecContext(ctx, "INSERT INTO "+table+" VALUES (19)")
+	require.NoError(t, err)
+	err = c.TruncateCollection(ctx, NewTruncateCollectionOption(f.name))
+	require.ErrorIs(t, err, ErrConflict)
+	var sentinel int
+	require.NoError(t, c.db.QueryRowContext(ctx, "SELECT sentinel FROM "+table).Scan(&sentinel))
+	require.Equal(t, 19, sentinel)
+}
+
+func TestBM25WriteRechecksCorpusUnderLock(t *testing.T) {
+	c := integrationClient(t)
+	f := bm25MutationNew(t, c, false, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	require.NoError(t, err)
+	defer tx.Rollback()
+	// Simulate a visible corpus with the previous catalog state. Only the
+	// locked lookup may decide whether the inconsistency is persistent.
+	_, err = tx.ExecContext(ctx, "CREATE TABLE "+c.relation(bm25CorpusName(f.physical))+" (sentinel integer)")
+	require.NoError(t, err)
+	before, err := c.readCollectionMetadata(ctx, tx, f.name, "", true)
+	require.NoError(t, err)
+	_, err = c.lockWriteTarget(ctx, tx, "Insert", f.name, before)
+	require.ErrorIs(t, err, ErrConflict)
+	require.NoError(t, tx.Rollback())
+
+	tx2, err := c.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	require.NoError(t, err)
+	defer tx2.Rollback()
+	before, err = c.readCollectionMetadata(ctx, tx2, f.name, "", true)
+	require.NoError(t, err)
+	require.Empty(t, before.indexes)
+	f.indexAndLoad(t)
+	for _, op := range []string{"Insert", "Upsert", "Delete"} {
+		after, err := c.lockWriteTarget(ctx, tx2, op, f.name, before)
+		require.NoError(t, err)
+		require.Equal(t, "BM25", after.indexes[f.generated].Execution)
+	}
 }

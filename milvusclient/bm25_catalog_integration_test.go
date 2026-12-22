@@ -23,9 +23,11 @@ import (
 	"encoding/json"
 	"testing"
 
+	"encoding/base64"
 	"github.com/milvus-io/milvus-proto/go-api/v3/schemapb"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
+	"strconv"
 )
 
 func TestBM25SQLStoredSchemaMissingFunctionProtectsDrop(t *testing.T) {
@@ -35,11 +37,11 @@ func TestBM25SQLStoredSchemaMissingFunctionProtectsDrop(t *testing.T) {
 	f.indexAndLoad(t)
 	ctx := context.Background()
 	require.NoError(t, c.ReleaseCollection(ctx, NewReleaseCollectionOption(f.name)))
-	var original []byte
+	var original string
 	var originalIndexes string
-	require.NoError(t, c.db.QueryRowContext(ctx, "SELECT schema_data,indexes FROM "+c.relation(catalogName)+" WHERE name=$1", f.name).Scan(&original, &originalIndexes))
+	require.NoError(t, c.db.QueryRowContext(ctx, "SELECT definition,indexes FROM "+c.relation(catalogName)+" WHERE name=$1", f.name).Scan(&original, &originalIndexes))
 	restore := func() {
-		_, err := c.db.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET schema_data=$1,indexes=$2 WHERE name=$3", original, originalIndexes, f.name)
+		_, err := c.db.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET definition=$1,indexes=$2 WHERE name=$3", original, originalIndexes, f.name)
 		require.NoError(t, err)
 	}
 	t.Cleanup(restore)
@@ -48,7 +50,7 @@ func TestBM25SQLStoredSchemaMissingFunctionProtectsDrop(t *testing.T) {
 		for _, query := range []string{
 			"SELECT * FROM " + c.relation(f.physical) + ` ORDER BY "_og_row_id"`,
 			"SELECT * FROM " + c.relation(bm25CorpusName(f.physical)) + ` ORDER BY "_og_row_id"`,
-			"SELECT schema_data::text,indexes,loaded::text FROM " + c.relation(catalogName) + " WHERE name='" + f.name + "'",
+			"SELECT definition::text,indexes,loaded::text FROM " + c.relation(catalogName) + " WHERE name='" + f.name + "'",
 			"SELECT c.relname,c.oid::text FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='" + c.schema + "' ORDER BY c.relname",
 		} {
 			rows, err := bm25MutationRows(ctx, c.db, query)
@@ -60,8 +62,19 @@ func TestBM25SQLStoredSchemaMissingFunctionProtectsDrop(t *testing.T) {
 	for _, mode := range []string{"functions removed", "functions and flags removed", "index renamed", "index removed"} {
 		t.Run(mode, func(t *testing.T) {
 			wire := new(schemapb.CollectionSchema)
-			require.NoError(t, proto.Unmarshal(original, wire))
-			definitions := map[string]indexDefinition{}
+			var def collectionDefinition
+			require.NoError(t, json.Unmarshal([]byte(original), &def))
+			raw, err := base64.StdEncoding.DecodeString(def.LogicalSchema)
+			require.NoError(t, err)
+			require.NoError(t, proto.Unmarshal(raw, wire))
+			var key string
+			for _, field := range wire.Fields {
+				if field.Name == f.generated {
+					key = strconv.FormatInt(field.FieldID, 10)
+				}
+			}
+			require.NotEmpty(t, key)
+			definitions := map[string]json.RawMessage{}
 			require.NoError(t, json.Unmarshal([]byte(originalIndexes), &definitions))
 			switch mode {
 			case "functions removed", "functions and flags removed":
@@ -72,16 +85,19 @@ func TestBM25SQLStoredSchemaMissingFunctionProtectsDrop(t *testing.T) {
 					}
 				}
 			case "index renamed":
-				definitions["shadow"] = definitions[f.generated]
-				delete(definitions, f.generated)
+				definitions["shadow"] = definitions[key]
+				delete(definitions, key)
 			case "index removed":
-				delete(definitions, f.generated)
+				delete(definitions, key)
 			}
 			damaged, err := proto.Marshal(wire)
 			require.NoError(t, err)
+			def.LogicalSchema = base64.StdEncoding.EncodeToString(damaged)
+			encoded, err := json.Marshal(def)
+			require.NoError(t, err)
 			indexes, err := json.Marshal(definitions)
 			require.NoError(t, err)
-			_, err = c.db.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET schema_data=$1,indexes=$2 WHERE name=$3", damaged, string(indexes), f.name)
+			_, err = c.db.ExecContext(ctx, "UPDATE "+c.relation(catalogName)+" SET definition=$1,indexes=$2 WHERE name=$3", string(encoded), string(indexes), f.name)
 			require.NoError(t, err)
 			before := snapshot()
 			require.ErrorIs(t, c.DropCollection(ctx, NewDropCollectionOption(f.name)), ErrConflict)
