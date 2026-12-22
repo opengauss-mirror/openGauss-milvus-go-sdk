@@ -254,11 +254,20 @@ func TestQueryIteratorSQLFilterNullablePartitionsAndMatchingVersions(t *testing.
 	require.NoError(t, err)
 	err = task.Await(ctx)
 	require.NoError(t, err)
-	for _, explicit := range []bool{false, true} {
-		option := NewQueryIteratorOption(name).WithBatchSize(1).WithFilter("eligible == true").WithOutputFields("label", "optional")
-		if explicit {
-			option = option.WithPartitions("p1")
-		}
+	const filter = "eligible == true"
+	rows, err := c.Query(ctx, NewQueryOption(name).WithPartitions("p1").WithFilter(filter).WithOutputFields("label"))
+	require.NoError(t, err)
+	require.Equal(t, 2, rows.Len())
+	label, err := rows.GetColumn("label").GetAsString(0)
+	require.NoError(t, err)
+	require.Equal(t, "new_match", label)
+
+	for _, option := range []QueryIteratorOption{
+		NewQueryIteratorOption(name).WithBatchSize(1).WithIteratorLimit(2).WithFilter(filter).WithOutputFields("label", "optional"),
+		NewQueryIteratorOption(name).WithBatchSize(1).WithFilter(filter).WithOutputFields("label", "optional"),
+		NewQueryIteratorOption(name).WithBatchSize(1).WithIteratorLimit(Unlimited).WithPartitions("p1").
+			WithFilter(filter).WithOutputFields("label", "optional"),
+	} {
 		iterator := iteratorSQLNew(t, c, option)
 		first := iteratorSQLPage(t, iterator, ctx, []any{int64(1)})
 		label, err := first.GetColumn("label").GetAsString(0)
