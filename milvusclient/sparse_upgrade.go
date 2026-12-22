@@ -29,6 +29,7 @@ import (
 	"github.com/milvus-io/milvus-proto/go-api/v3/commonpb"
 	"github.com/milvus-io/milvus/client/v3/entity"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 )
 
 // SparseFieldUpgradeOptions selects an ordinary sparse field and its desired
@@ -78,10 +79,7 @@ func (c *Client) UpgradeSparseField(ctx context.Context, options SparseFieldUpgr
 		if field.DataType != entity.FieldTypeSparseVector || isBM25GeneratedField(record.collection.Schema, field.Name) {
 			return fmt.Errorf("%w: upgrade requires an ordinary sparse field", ErrUnsupported)
 		}
-		wire, err := c.readFieldSchema(ctx, tx, record)
-		if err != nil {
-			return err
-		}
+		wire := proto.CloneOf(record.wire)
 		var dimParam *commonpb.KeyValuePair
 		for _, storedField := range wire.Fields {
 			if storedField.GetName() != field.Name {

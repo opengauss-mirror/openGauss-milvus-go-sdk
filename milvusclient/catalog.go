@@ -420,11 +420,8 @@ func (c *Client) readCollectionMetadata(ctx context.Context, tx *sql.Tx, name, l
 		return nil, err
 	}
 	record := &collectionRecord{wire: p, meta: meta, physical: physical, indexes: indexes, collection: &entity.Collection{ID: id, Name: name, Schema: schema, Loaded: loaded, ShardNum: 1, ConsistencyLevel: entity.ConsistencyLevel(meta.Consistency), Properties: map[string]string{}}}
-	for key, definition := range indexes {
-		if definition.Metric == "BM25" || definition.Execution == "BM25" || isBM25GeneratedField(schema, key) || isBM25GeneratedField(schema, definition.Field) {
-			if key != definition.Field {
-				return nil, fmt.Errorf("%w: stored BM25 index key", ErrConflict)
-			}
+	for _, definition := range indexes {
+		if definition.Metric == "BM25" || definition.Execution == "BM25" || isBM25GeneratedField(schema, definition.Field) {
 			if _, _, err := storedBM25Index(record, definition); err != nil {
 				return nil, err
 			}

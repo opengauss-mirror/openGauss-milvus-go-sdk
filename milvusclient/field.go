@@ -70,10 +70,7 @@ func (c *Client) AddCollectionField(ctx context.Context, option AddCollectionFie
 	}
 	return c.withCollection(ctx, "AddCollectionField", false, req.CollectionName, true, func(tx *sql.Tx, record *collectionRecord) error {
 		var err error
-		schema, err := c.readFieldSchema(ctx, tx, record)
-		if err != nil {
-			return err
-		}
+		schema := proto.CloneOf(record.wire)
 		for _, existing := range schema.Fields {
 			if existing.Name == field.Name {
 				return fmt.Errorf("%w: field already exists", ErrConflict)
@@ -169,11 +166,7 @@ func (c *Client) DropCollectionField(ctx context.Context, option DropCollectionF
 		return err
 	}
 	return c.withCollection(ctx, "DropCollectionField", false, req.CollectionName, true, func(tx *sql.Tx, record *collectionRecord) error {
-		var err error
-		schema, err := c.readFieldSchema(ctx, tx, record)
-		if err != nil {
-			return err
-		}
+		schema := proto.CloneOf(record.wire)
 		field, err := selectDroppedField(schema, req)
 		if err != nil {
 			return err
@@ -274,12 +267,7 @@ func (c *Client) AlterCollectionFieldProperty(ctx context.Context, option AlterC
 		return err
 	}
 	return c.withCollection(ctx, "AlterCollectionFieldProperty", false, req.CollectionName, true, func(tx *sql.Tx, record *collectionRecord) error {
-		var err error
-		schema, err := c.readFieldSchema(ctx, tx, record)
-		if err != nil {
-			return err
-		}
-		next, err := expandedFieldSchema(schema, req)
+		next, err := expandedFieldSchema(record.wire, req)
 		if err != nil {
 			return err
 		}
@@ -373,10 +361,6 @@ func validateManagedFieldSchema(schema *schemapb.CollectionSchema) error {
 	return err
 }
 
-func (c *Client) readFieldSchema(ctx context.Context, tx *sql.Tx, record *collectionRecord) (*schemapb.CollectionSchema, error) {
-	return proto.Clone(record.wire).(*schemapb.CollectionSchema), nil
-}
-
 func (c *Client) persistFieldSchema(ctx context.Context, tx *sql.Tx, record *collectionRecord, schema *schemapb.CollectionSchema) error {
 	if record.meta.SchemaRevision == math.MaxInt64 {
 		return fmt.Errorf("%w: revision exhausted", ErrConflict)
@@ -387,11 +371,7 @@ func (c *Client) persistFieldSchema(ctx context.Context, tx *sql.Tx, record *col
 }
 
 func (c *Client) lockFieldTable(ctx context.Context, tx *sql.Tx, record *collectionRecord) error {
-	oid, err := c.lockCollectionTableOID(ctx, tx, record.physical, "ACCESS EXCLUSIVE")
-	if err != nil {
-		return err
-	}
-	return verifyCollectionColumns(ctx, tx, record, oid)
+	return c.lockCollectionExpectedOID(ctx, tx, record, "ACCESS EXCLUSIVE", 0)
 }
 
 func functionReferencesField(schema *schemapb.CollectionSchema, field *schemapb.FieldSchema) bool {

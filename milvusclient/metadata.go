@@ -30,7 +30,6 @@ import (
 
 	"github.com/milvus-io/milvus-proto/go-api/v3/commonpb"
 	"github.com/milvus-io/milvus-proto/go-api/v3/schemapb"
-	"github.com/milvus-io/milvus/client/v3/entity"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -236,13 +235,9 @@ func decodeDefinition(data, name string, loaded bool) (*schemapb.CollectionSchem
 		}
 	}
 	last := int64(99)
-	names := map[string]bool{}
-	primary, sparse, vectors := 0, 0, 0
+	sparse := 0
 	for _, f := range wire.Fields {
-		if f.FieldID <= last || f.FieldID >= m.NextFieldID || f.Name == "" || names[f.Name] || strings.HasPrefix(f.Name, "_og_") || (f.AutoID && !f.IsPrimaryKey) {
-			return nil, m, 0, bad
-		}
-		if f.DataType == schemapb.DataType_FloatVector && f.Nullable {
+		if f.FieldID <= last || f.FieldID >= m.NextFieldID || (f.IsPrimaryKey && f.AutoID != wire.AutoID) {
 			return nil, m, 0, bad
 		}
 		if len(wire.Functions) == 0 {
@@ -251,22 +246,6 @@ func decodeDefinition(data, name string, loaded bool) (*schemapb.CollectionSchem
 			}
 		}
 		last = f.FieldID
-		names[f.Name] = true
-		if f.IsPrimaryKey {
-			if f.Nullable || f.DefaultValue != nil || f.AutoID != wire.AutoID || (f.DataType != schemapb.DataType_Int64 && f.DataType != schemapb.DataType_VarChar) {
-				return nil, m, 0, bad
-			}
-			primary++
-		}
-		if _, ok := schemapb.DataType_name[int32(f.DataType)]; !ok || f.DataType == schemapb.DataType_None {
-			return nil, m, 0, bad
-		}
-		if entity.FieldType(f.DataType).IsVectorType() {
-			if f.DefaultValue != nil {
-				return nil, m, 0, bad
-			}
-			vectors++
-		}
 		if f.IsFunctionOutput {
 			continue
 		}
@@ -284,7 +263,7 @@ func decodeDefinition(data, name string, loaded bool) (*schemapb.CollectionSchem
 			sparse++
 		}
 	}
-	if primary != 1 || vectors == 0 || sparse != len(m.SparseCapacity) || validateManagedFieldSchema(wire) != nil {
+	if sparse != len(m.SparseCapacity) || validateManagedFieldSchema(wire) != nil {
 		return nil, m, 0, bad
 	}
 	if len(wire.Functions) > 0 {

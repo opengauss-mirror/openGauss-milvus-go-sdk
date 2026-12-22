@@ -369,13 +369,6 @@ func (c *Client) DropCollection(ctx context.Context, option DropCollectionOption
 			if err != nil {
 				return err
 			}
-			var marker sql.NullString
-			if err = tx.QueryRowContext(ctx, "SELECT pg_catalog.obj_description($1::oid,'pg_class')", oid).Scan(&marker); err != nil {
-				return err
-			}
-			if !marker.Valid || marker.String != collectionTableIdentity(record.physical) {
-				return fmt.Errorf("%w: physical collection identity mismatch", ErrConflict)
-			}
 			if err = verifyCollectionColumns(ctx, tx, record, oid); err != nil {
 				return err
 			}

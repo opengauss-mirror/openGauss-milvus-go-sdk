@@ -260,6 +260,11 @@ func TestCollectionDropIdentity(t *testing.T) {
 					}
 					return collectionRow("r")
 				case strings.HasPrefix(query, "SELECT r.oid::bigint"):
+					require.Contains(t, query, "pg_catalog.obj_description(r.oid,'pg_class')=$4")
+					require.Equal(t, tableMarker, args[3].Value)
+					if test.table == "unmarked" || test.table == "foreign" {
+						return collectionRow()
+					}
 					return collectionRow(tableOID)
 				case strings.HasPrefix(query, "SELECT attname,pg_catalog.format_type"):
 					require.Equal(t, tableOID, args[0].Value)
@@ -268,15 +273,6 @@ func TestCollectionDropIdentity(t *testing.T) {
 						{"_og_partition", "text", true}, {"_og_dynamic", "jsonb", true},
 						{"f100", "bigint", true}, {"f101", "vector(2)", true},
 					}}, nil
-				case strings.HasPrefix(query, "SELECT pg_catalog.obj_description"):
-					require.Equal(t, tableOID, args[0].Value)
-					if test.table == "unmarked" {
-						return collectionRow(nil)
-					}
-					if test.table == "foreign" {
-						return collectionRow("opengauss.milvus.go.collection.v1:other")
-					}
-					return collectionRow(tableMarker)
 				case strings.HasPrefix(query, "SELECT r.oid="):
 					return collectionRow(test.sequence != "changed" && args[1].Value == sequenceOID && args[2].Value == sequenceMarker)
 				default:
@@ -320,7 +316,7 @@ func TestCollectionDropIdentity(t *testing.T) {
 				require.Regexp(t, "(?s)SELECT 1 FROM .* LIMIT 0.*SELECT r.oid=", trace)
 			}
 			if test.table != "" {
-				require.Regexp(t, "(?s)LOCK TABLE .* IN ACCESS EXCLUSIVE MODE.*SELECT pg_catalog.obj_description", trace)
+				require.Regexp(t, "(?s)LOCK TABLE .* IN ACCESS EXCLUSIVE MODE.*SELECT r[.]oid::bigint", trace)
 			}
 			if test.conflict {
 				require.ErrorIs(t, err, ErrConflict)
