@@ -23,7 +23,7 @@ import (
 
 func newBM25IndexDefinition(record *collectionRecord, field, name string, params map[string]string) (indexDefinition, bm25FunctionSpec, bm25IndexSpec, error) {
 	zero, noFunction, noSpec := indexDefinition{}, bm25FunctionSpec{}, bm25IndexSpec{}
-	if record == nil || record.collection == nil || record.collection.Schema == nil || !validName(record.physical) || !validFieldReference(field) || !validFieldReference(name) {
+	if record == nil || record.collection == nil || record.collection.Schema == nil || !validPhysicalName(record.physical) || !validFieldReference(field) || !validFieldReference(name) {
 		return zero, noFunction, noSpec, ErrInvalidArgument
 	}
 	function, present, err := collectionBM25Function(record)
@@ -73,7 +73,7 @@ func storedBM25Index(record *collectionRecord, definition indexDefinition) (bm25
 		return bm25FunctionSpec{}, bm25IndexSpec{}, fmt.Errorf("%w: stored BM25 index definition", ErrConflict)
 	}
 	function, present, err := collectionBM25Function(record)
-	if err != nil || !present || !function.EnableAnalyzer || !validName(record.physical) || !validFieldReference(definition.Name) || definition.Field != function.OutputField || !isBM25GeneratedField(record.collection.Schema, definition.Field) || definition.Metric != "BM25" || definition.Execution != "BM25" || (definition.Type != "SPARSE_INVERTED_INDEX" && definition.Type != "AUTOINDEX") || definition.Physical != physicalBM25IndexName(record.physical, definition.Name) {
+	if err != nil || !present || !function.EnableAnalyzer || !validPhysicalName(record.physical) || !validFieldReference(definition.Name) || definition.Field != function.OutputField || !isBM25GeneratedField(record.collection.Schema, definition.Field) || definition.Metric != "BM25" || definition.Execution != "BM25" || (definition.Type != "SPARSE_INVERTED_INDEX" && definition.Type != "AUTOINDEX") || definition.Physical != physicalBM25IndexName(record.physical, definition.Name) {
 		return bad()
 	}
 	field := schemaField(record.collection.Schema, definition.Field)

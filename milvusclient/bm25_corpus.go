@@ -50,7 +50,7 @@ type bm25CorpusPlan struct {
 
 func newBM25CorpusPlan(schema string, record *collectionRecord, function bm25FunctionSpec, def indexDefinition, spec bm25IndexSpec) (bm25CorpusPlan, error) {
 	bad := fmt.Errorf("%w: BM25 corpus definition", ErrConflict)
-	if schema == "" || strings.ContainsRune(schema, 0) || record == nil || record.collection == nil || record.collection.Schema == nil || !validName(record.physical) || !validFieldReference(def.Name) || !function.EnableAnalyzer || !validName(function.Name) || !validFieldReference(function.InputField) || !validFieldReference(function.OutputField) || function.InputField == function.OutputField {
+	if schema == "" || strings.ContainsRune(schema, 0) || record == nil || record.collection == nil || record.collection.Schema == nil || !validPhysicalName(record.physical) || !validFieldReference(def.Name) || !function.EnableAnalyzer || !validName(function.Name) || !validFieldReference(function.InputField) || !validFieldReference(function.OutputField) || function.InputField == function.OutputField {
 		return bm25CorpusPlan{}, bad
 	}
 	source := schemaField(record.collection.Schema, function.InputField)
@@ -144,7 +144,7 @@ func validateBM25CorpusState(state bm25CorpusState, plan bm25CorpusPlan) error {
 // rebuilders use SHARE ROW EXCLUSIVE, always source before corpus. No helper
 // starts/commits a transaction; any error must abort it.
 func (c *Client) lockBM25SourceTx(ctx context.Context, tx *sql.Tx, record *collectionRecord, write bool, expectedOID int64) error {
-	if c == nil || tx == nil || record == nil || !validName(record.physical) {
+	if c == nil || tx == nil || record == nil || !validPhysicalName(record.physical) {
 		return ErrInvalidArgument
 	}
 	mode := "ACCESS SHARE"

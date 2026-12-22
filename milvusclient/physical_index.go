@@ -52,7 +52,7 @@ func canonicalANNBuildParams(params map[string]int) string {
 }
 func newANNIndexDefinition(field *entity.Field, table, name string, params map[string]string) (indexDefinition, annIndexSpec, error) {
 	zero := indexDefinition{}
-	if !validName(table) || !validFieldReference(name) {
+	if !validPhysicalName(table) || !validFieldReference(name) {
 		return zero, annIndexSpec{}, ErrInvalidArgument
 	}
 	spec, err := parseANNIndexSpec(field, params)
@@ -177,7 +177,7 @@ func physicalIndexCreateSQL(schema, table, field, name string, spec annIndexSpec
 	if err := validatePhysicalSQLSpec(spec); err != nil {
 		return "", err
 	}
-	if !validName(table) || !validFieldReference(field) || !validName(name) || schema == "" || strings.ContainsRune(schema, 0) {
+	if !validPhysicalName(table) || !validFieldReference(field) || !validPhysicalName(name) || schema == "" || strings.ContainsRune(schema, 0) {
 		return "", fmt.Errorf("%w: physical ANN SQL identity", ErrConflict)
 	}
 	keys := make([]string, 0, len(spec.SQLParams))

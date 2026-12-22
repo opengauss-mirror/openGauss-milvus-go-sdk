@@ -135,6 +135,15 @@ func TestSharedLogicalSchemaEncodingBudget(t *testing.T) {
 	require.ErrorIs(t, err, ErrConflict)
 }
 
+func TestPeerPartitionNamesAreLogicalIdentifiers(t *testing.T) {
+	for _, n := range []int{63, 64, 255, 256} {
+		name := strings.Repeat("a", n)
+		require.Equal(t, n <= 63, validPhysicalName(name))
+		require.Equal(t, n <= 255, validName(name))
+		require.Equal(t, n <= 255, validFieldReference(name))
+	}
+}
+
 func TestSharedSchemaBeyondGoCreationLimit(t *testing.T) {
 	schema := entity.NewSchema().WithName("items").
 		WithField(entity.NewField().WithName("id").WithIsPrimaryKey(true).WithDataType(entity.FieldTypeInt64)).

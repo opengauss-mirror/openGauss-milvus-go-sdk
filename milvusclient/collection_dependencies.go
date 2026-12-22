@@ -102,7 +102,7 @@ func collectionLockMode(exclusive bool) string {
 // lockCollectionTable acquires a table lock on the physical collection relation
 // without executing per-operation obj_description comment comparisons.
 func (c *Client) lockCollectionTable(ctx context.Context, tx *sql.Tx, physical, mode string) error {
-	if !validName(physical) {
+	if !validPhysicalName(physical) {
 		return fmt.Errorf("%w: invalid physical collection", ErrConflict)
 	}
 	table := c.relation(physical)

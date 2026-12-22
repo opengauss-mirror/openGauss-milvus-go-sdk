@@ -247,6 +247,17 @@ func TestANNSearchRejectsBuildOptionsAndAcceptsJSONIntegerTokens(t *testing.T) {
 	require.Falsef(t, err != nil || !reflect.DeepEqual(got.Settings, map[string]string{"hnsw_ef_search": "64"}), "%v %v", got, err)
 }
 
+func TestStoredANNRejectsRoundedFraction(t *testing.T) {
+	field := annTestField(entity.FieldTypeFloatVector, 8)
+	field.ID = 100
+	schema := entity.NewSchema().WithField(field)
+	raw := `{"100":{"indexName":"idx","indexType":"HNSW","metricType":"L2","executionMode":"HNSW","physicalName":"_og_idx_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","params":{"M":16.0,"efConstruction":64}}}`
+	_, err := decodeIndexes(raw, schema)
+	require.NoError(t, err)
+	_, err = decodeIndexes(strings.Replace(raw, "16.0", "16.000000000000001", 1), schema)
+	require.ErrorIs(t, err, ErrConflict)
+}
+
 func TestSparseExactCatalogRatio(t *testing.T) {
 	require.ErrorIs(t, parseSparseBuildRatio("1e-500"), ErrUnsupported)
 	require.NoError(t, parseSparseBuildRatio("0.0e-500"))

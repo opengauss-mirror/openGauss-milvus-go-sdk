@@ -350,7 +350,7 @@ func (c *Client) DropCollection(ctx context.Context, option DropCollectionOption
 				return fmt.Errorf("%w: cannot drop collection with existing aliases", ErrConflict)
 			}
 		}
-		if !validName(record.physical) {
+		if !validPhysicalName(record.physical) {
 			return fmt.Errorf("%w: invalid physical collection", ErrConflict)
 		}
 		var relkind string

@@ -24,6 +24,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,6 +134,9 @@ func interopCreate(t *testing.T, ctx context.Context, c *Client, name string) {
 	require.NoError(t, c.AddCollectionField(ctx, NewAddCollectionFieldOption(name, added)))
 	require.NoError(t, c.DropCollectionField(ctx, NewDropCollectionFieldOption(name, "extra")))
 	require.NoError(t, c.CreatePartition(ctx, NewCreatePartitionOption(name, "archive")))
+	for _, n := range []int{63, 64} {
+		require.NoError(t, c.CreatePartition(ctx, NewCreatePartitionOption(name, strings.Repeat("p", n))))
+	}
 	task, err := c.CreateIndex(ctx, NewCreateIndexOption(name, "dense", index.NewHNSWIndex(entity.L2, 8, 32)).WithIndexName("idx_dense"))
 	require.NoError(t, err)
 	require.NoError(t, task.Await(ctx))

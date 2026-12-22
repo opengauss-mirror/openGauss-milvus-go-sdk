@@ -81,7 +81,7 @@ func decodeIndexes(data string, schema *entity.Schema) (map[string]indexDefiniti
 		names[v.Name] = true
 		d := indexDefinition{Name: v.Name, Field: f.Name, Type: v.Type, Metric: v.Metric, Execution: v.Mode}
 		if v.Physical != nil {
-			if !validName(*v.Physical) {
+			if !validPhysicalName(*v.Physical) {
 				return nil, bad
 			}
 			d.Physical = *v.Physical

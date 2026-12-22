@@ -43,7 +43,7 @@ func requestKeyValues(values []*commonpb.KeyValuePair) (map[string]string, error
 	return result, nil
 }
 
-var namePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,62}$`)
+var namePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,254}$`)
 
 var filterReservedFieldNames = map[string]struct{}{
 	"and":    {},
@@ -58,6 +58,8 @@ var filterReservedFieldNames = map[string]struct{}{
 	"false":  {},
 	"exists": {},
 }
+
+func validPhysicalName(name string) bool { return len(name) <= 63 && validName(name) }
 
 func validName(name string) bool { return namePattern.MatchString(name) }
 

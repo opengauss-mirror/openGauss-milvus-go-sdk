@@ -139,6 +139,16 @@ func validDefinitionMembers(dec *json.Decoder, depth int, indexes bool) bool {
 		if err != nil || (token == nil && !(indexes && depth == 1 && name == "physicalName")) {
 			return false
 		}
+		if indexes && depth == 2 && (name == "M" || name == "efConstruction" || name == "nlist") {
+			// A fractional decimal may round to an integer when decoded into float64.
+			raw, ok := token.(json.Number)
+			if !ok {
+				return false
+			}
+			if value, valid := new(big.Rat).SetString(raw.String()); !valid || !value.IsInt() {
+				return false
+			}
+		}
 		if indexes && depth == 2 && name == "drop_ratio_build" {
 			ratio, ok := token.(json.Number)
 			if !ok || parseSparseBuildRatio(ratio.String()) != nil {
