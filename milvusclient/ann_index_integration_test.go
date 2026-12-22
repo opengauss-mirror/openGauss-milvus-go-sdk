@@ -417,6 +417,22 @@ func TestANNPhysicalAutoMapping(t *testing.T) {
 		})
 	}
 }
+func TestANNCreateRejectsChangedVectorDimension(t *testing.T) {
+	c := integrationClient(t)
+	ctx := context.Background()
+	const name = "ann_dimension_drift"
+	physical := annTestCreateCollection(t, c, name, entity.FieldTypeFloatVector)
+	require.NoError(t, c.TruncateCollection(ctx, NewTruncateCollectionOption(name)))
+	alter := "ALTER TABLE " + c.relation(physical) + " ALTER COLUMN f102 TYPE vector"
+	_, err := c.db.ExecContext(ctx, alter+"(4)")
+	require.NoError(t, err)
+	_, err = c.CreateIndex(ctx, official.NewCreateIndexOption(name, "vector", index.NewHNSWIndex(entity.L2, 8, 32)))
+	_, restoreErr := c.db.ExecContext(ctx, alter+"(3)")
+	require.NoError(t, restoreErr)
+	require.ErrorIs(t, err, ErrConflict)
+	require.Zero(t, annTestPhysicalCount(t, c, physical))
+}
+
 func TestANNPhysicalMetadataFailureRollsBackCreate(t *testing.T) {
 	c := integrationClient(t)
 	name := "ann_create_rollback"

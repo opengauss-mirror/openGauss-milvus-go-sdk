@@ -197,6 +197,9 @@ func (c *Client) lockCollectionExpectedOID(ctx context.Context, tx *sql.Tx, reco
 	if err == nil && expectedOID != 0 && oid != expectedOID {
 		return fmt.Errorf("%w: physical collection OID changed after creation", ErrConflict)
 	}
+	if err == nil && mode == "ACCESS EXCLUSIVE" {
+		return verifyCollectionColumns(ctx, tx, record, oid)
+	}
 	return err
 }
 
