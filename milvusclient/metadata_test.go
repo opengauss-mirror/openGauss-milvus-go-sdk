@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/milvus-io/milvus-proto/go-api/v3/commonpb"
 	"github.com/milvus-io/milvus-proto/go-api/v3/schemapb"
 	"github.com/milvus-io/milvus/client/v3/entity"
 	"github.com/stretchr/testify/require"
@@ -133,6 +134,23 @@ func TestSharedLogicalSchemaEncodingBudget(t *testing.T) {
 	require.ErrorIs(t, err, ErrConflict)
 }
 
+func TestStoredSchemaRejectsAmbiguousTypeParams(t *testing.T) {
+	wire := entity.NewSchema().WithName("items").
+		WithField(entity.NewField().WithName("id").WithIsPrimaryKey(true).WithDataType(entity.FieldTypeVarChar).WithMaxLength(8)).
+		WithField(entity.NewField().WithName("v").WithDataType(entity.FieldTypeFloatVector).WithDim(2)).ProtoMessage()
+	wire.Fields[0].FieldID = 100
+	wire.Fields[1].FieldID = 101
+	for _, key := range []string{"max_length", "unsupported"} {
+		broken := proto.Clone(wire).(*schemapb.CollectionSchema)
+		f := broken.Fields[0]
+		f.TypeParams = append(f.TypeParams, &commonpb.KeyValuePair{Key: key, Value: "80"})
+		data, err := newDefinition(broken, 2)
+		require.NoError(t, err)
+		_, _, _, err = decodeDefinition(data, wire.Name, false)
+		require.ErrorIs(t, err, ErrConflict, key)
+	}
+}
+
 func TestStoredSchemaRejectsUnsupportedWriteSemantics(t *testing.T) {
 	wire := entity.NewSchema().WithName("items").
 		WithField(entity.NewField().WithName("id").WithIsPrimaryKey(true).WithDataType(entity.FieldTypeInt64)).
@@ -145,6 +163,19 @@ func TestStoredSchemaRejectsUnsupportedWriteSemantics(t *testing.T) {
 	require.NoError(t, err)
 	_, _, _, err = decodeDefinition(data, wire.Name, false)
 	require.NoError(t, err)
+	for _, dim := range []int64{-1, 0, 16001} {
+		broken := proto.Clone(wire).(*schemapb.CollectionSchema)
+		field := entity.NewField().WithName("v").WithDataType(entity.FieldTypeFloatVector)
+		if dim >= 0 {
+			field.WithDim(dim)
+		}
+		broken.Fields[1] = field.ProtoMessage()
+		broken.Fields[1].FieldID = 101
+		damaged, err := newDefinition(broken, 2)
+		require.NoError(t, err)
+		_, _, _, err = decodeDefinition(damaged, wire.Name, false)
+		require.ErrorIs(t, err, ErrConflict, "dim %d", dim)
+	}
 	wire.Fields[2].IsPartitionKey = true
 	partitioned, err := newDefinition(wire, 2)
 	require.NoError(t, err)

@@ -274,7 +274,7 @@ func decodeDefinition(data, name string, loaded bool) (*schemapb.CollectionSchem
 			sparse++
 		}
 	}
-	if primary != 1 || vectors == 0 || sparse != len(m.SparseCapacity) {
+	if primary != 1 || vectors == 0 || sparse != len(m.SparseCapacity) || validateManagedFieldSchema(wire) != nil {
 		return nil, m, 0, bad
 	}
 	if len(wire.Functions) > 0 {
