@@ -26,7 +26,7 @@ import (
 	"github.com/milvus-io/milvus-proto/go-api/v3/schemapb"
 )
 
-// The caller holds ACCESS EXCLUSIVE on this OID until DROP or rollback.
+// The caller holds the table lock until the transaction ends.
 func verifyCollectionColumns(ctx context.Context, tx *sql.Tx, record *collectionRecord, oid int64) error {
 	type column struct {
 		sqlType string

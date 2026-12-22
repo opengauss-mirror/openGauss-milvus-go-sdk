@@ -387,8 +387,11 @@ func (c *Client) persistFieldSchema(ctx context.Context, tx *sql.Tx, record *col
 }
 
 func (c *Client) lockFieldTable(ctx context.Context, tx *sql.Tx, record *collectionRecord) error {
-	_, err := c.lockCollectionTableOID(ctx, tx, record.physical, "ACCESS EXCLUSIVE")
-	return err
+	oid, err := c.lockCollectionTableOID(ctx, tx, record.physical, "ACCESS EXCLUSIVE")
+	if err != nil {
+		return err
+	}
+	return verifyCollectionColumns(ctx, tx, record, oid)
 }
 
 func functionReferencesField(schema *schemapb.CollectionSchema, field *schemapb.FieldSchema) bool {

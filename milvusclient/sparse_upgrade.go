@@ -107,6 +107,9 @@ func (c *Client) UpgradeSparseField(ctx context.Context, options SparseFieldUpgr
 		if err != nil {
 			return err
 		}
+		if err = verifyCollectionColumns(ctx, tx, record, oid); err != nil {
+			return err
+		}
 		columnNumber, err := sparseUpgradeColumn(ctx, tx, oid, searchColumn(field), old)
 		if err != nil {
 			return err

@@ -285,6 +285,7 @@ func TestDropCollectionRejectsUnexpectedColumns(t *testing.T) {
 		_, err := c.db.ExecContext(ctx, "ALTER TABLE "+table+" "+change[0])
 		require.NoError(t, err)
 		require.ErrorIs(t, c.DropCollection(ctx, NewDropCollectionOption(name)), ErrConflict)
+		require.ErrorIs(t, c.TruncateCollection(ctx, NewTruncateCollectionOption(name)), ErrConflict)
 		got, err := collectionDependencySnapshot(ctx, c, name)
 		require.NoError(t, err)
 		require.Equal(t, state.Rows, got.Rows)

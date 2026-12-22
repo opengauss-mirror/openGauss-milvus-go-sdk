@@ -29,6 +29,27 @@ import (
 	"github.com/milvus-io/milvus/client/v3/entity"
 )
 
+func TestUpgradeSparseFieldRejectsMissingCoordinateColumn(t *testing.T) {
+	c := integrationClient(t)
+	ctx := context.Background()
+	const name = "sparse_missing_coordinates"
+	createSparseSQLTestCollection(t, c, name, 8)
+	table := c.relation(collectionPhysicalName(t, c, name))
+	_, err := c.db.ExecContext(ctx, "ALTER TABLE "+table+" RENAME COLUMN f102 TO detached")
+	require.NoError(t, err)
+	opts := SparseFieldUpgradeOptions{CollectionName: name, FieldName: "v", Dimension: 16,
+		ManifestPath: filepath.Join(t.TempDir(), "upgrade.json"), Apply: true}
+	_, err = c.UpgradeSparseField(ctx, opts)
+	require.ErrorIs(t, err, ErrConflict)
+	require.NoFileExists(t, opts.ManifestPath)
+	_, err = c.db.ExecContext(ctx, "ALTER TABLE "+table+" RENAME COLUMN detached TO f102")
+	require.NoError(t, err)
+	opts.Apply = false
+	plan, err := c.UpgradeSparseField(ctx, opts)
+	require.NoError(t, err)
+	require.EqualValues(t, 8, plan.OldDimension)
+}
+
 func TestUpgradeSparseFieldPreviewsAndExpandsOwnedField(t *testing.T) {
 	c := integrationClient(t)
 	ctx := context.Background()

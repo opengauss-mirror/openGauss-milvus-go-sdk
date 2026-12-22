@@ -245,7 +245,7 @@ func (c *Client) TruncateCollection(ctx context.Context, option TruncateCollecti
 		return requestErr
 	}
 	return c.withCollection(ctx, "TruncateCollection", false, req.CollectionName, true, func(tx *sql.Tx, record *collectionRecord) error {
-		if _, err := c.lockCollectionTableOID(ctx, tx, record.physical, "ACCESS EXCLUSIVE"); err != nil {
+		if err := c.lockFieldTable(ctx, tx, record); err != nil {
 			return err
 		}
 		_, err := tx.ExecContext(ctx, "DELETE FROM "+c.relation(record.physical))
