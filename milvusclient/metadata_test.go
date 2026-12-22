@@ -18,6 +18,7 @@ package milvusclient
 import (
 	"encoding/base64"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -132,6 +133,26 @@ func TestSharedLogicalSchemaEncodingBudget(t *testing.T) {
 	require.NoError(t, err)
 	_, _, _, err = decodeDefinition(data, wire.Name, false)
 	require.ErrorIs(t, err, ErrConflict)
+}
+
+func TestSharedSchemaBeyondGoCreationLimit(t *testing.T) {
+	schema := entity.NewSchema().WithName("items").
+		WithField(entity.NewField().WithName("id").WithIsPrimaryKey(true).WithDataType(entity.FieldTypeInt64)).
+		WithField(entity.NewField().WithName("v").WithDataType(entity.FieldTypeFloatVector).WithDim(2))
+	for i := 0; i < 63; i++ {
+		schema.WithField(entity.NewField().WithName("f" + strconv.Itoa(i)).WithDataType(entity.FieldTypeInt64))
+	}
+	wire := schema.ProtoMessage()
+	_, _, err := validateSchema(wire)
+	require.ErrorIs(t, err, ErrInvalidArgument)
+	for i, field := range wire.Fields {
+		field.FieldID = int64(100 + i)
+	}
+	data, err := newDefinition(wire, 2)
+	require.NoError(t, err)
+	got, _, _, err := decodeDefinition(data, wire.Name, false)
+	require.NoError(t, err)
+	require.Len(t, got.Fields, 65)
 }
 
 func TestStoredSchemaRejectsAmbiguousTypeParams(t *testing.T) {

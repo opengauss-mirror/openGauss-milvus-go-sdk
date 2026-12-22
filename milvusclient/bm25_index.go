@@ -43,6 +43,18 @@ func newBM25IndexDefinition(record *collectionRecord, field, name string, params
 	if err != nil {
 		return zero, noFunction, noSpec, err
 	}
+	if old, ok := record.indexes[field]; ok && spec.RequestedType == "AUTOINDEX" && old.Type == spec.RequestedType && old.Name == name {
+		fn, stored, err := storedBM25Index(record, old)
+		if err != nil {
+			return zero, noFunction, noSpec, err
+		}
+		for key, value := range stored.BuildParams {
+			if _, explicit := params[key]; explicit && spec.BuildParams[key] != value {
+				return zero, noFunction, noSpec, fmt.Errorf("%w: BM25 %s differs from existing index", ErrConflict, key)
+			}
+		}
+		return old, fn, stored, nil
+	}
 	definition := indexDefinition{Name: name, Field: field, Type: spec.RequestedType, Metric: spec.Metric, Execution: spec.ExecutionType,
 		Physical: physicalBM25IndexName(record.physical, name), BuildParams: canonicalBM25BuildParams(spec.BuildParams)}
 	// Use one canonical replay shape for creation, duplicate validation, writes

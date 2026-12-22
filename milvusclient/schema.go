@@ -27,7 +27,12 @@ import (
 	"strings"
 )
 
+const maxRequestFields = 64
+
 func validateSchema(p *schemapb.CollectionSchema) (*entity.Schema, []string, error) {
+	if len(p.GetFields()) > maxRequestFields {
+		return nil, nil, fmt.Errorf("%w: at most %d fields", ErrInvalidArgument, maxRequestFields)
+	}
 	for _, field := range p.GetFields() {
 		if value := field.GetDefaultValue(); value != nil && len(value.ProtoReflect().GetUnknown()) != 0 {
 			return nil, nil, fmt.Errorf("%w: unknown default value fields", ErrUnsupported)
@@ -47,9 +52,6 @@ func validateSchemaWithFieldRule(p *schemapb.CollectionSchema, validField func(s
 		if err != nil {
 			return nil, nil, err
 		}
-	}
-	if len(p.Fields) < 2 || len(p.Fields) > 64 {
-		return nil, nil, fmt.Errorf("%w: schema needs 2..64 fields", ErrInvalidArgument)
 	}
 	columns := []string{
 		`"_og_row_id" BIGSERIAL PRIMARY KEY`,

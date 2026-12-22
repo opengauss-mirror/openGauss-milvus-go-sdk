@@ -79,6 +79,9 @@ func (c *Client) AddCollectionField(ctx context.Context, option AddCollectionFie
 				return fmt.Errorf("%w: field already exists", ErrConflict)
 			}
 		}
+		if len(schema.Fields) >= maxRequestFields {
+			return fmt.Errorf("%w: at most %d fields", ErrInvalidArgument, maxRequestFields)
+		}
 		schema.Fields = append(schema.Fields, field)
 		if err = validateManagedFieldSchema(schema); err != nil {
 			return err

@@ -42,6 +42,24 @@ func TestBM25IndexPreparationAcceptsOfficialParamsWithoutMutatingInput(t *testin
 	}
 }
 
+func TestBM25AutoReplayUsesStoredTuning(t *testing.T) {
+	record, _, _, _ := bm25CorpusTestDefinition(t)
+	params := map[string]string{"index_type": "AUTOINDEX", "bm25_k1": "0.6", "bm25_b": "0.4"}
+	old, _, _, err := newBM25IndexDefinition(record, "sparse", "text_index", params)
+	require.NoError(t, err)
+	record.indexes = map[string]indexDefinition{"sparse": old}
+	for _, key := range []string{"bm25_b", "bm25_k1"} {
+		delete(params, key)
+		got, _, spec, err := newBM25IndexDefinition(record, "sparse", "text_index", params)
+		require.NoError(t, err)
+		require.Equal(t, old, got)
+		require.Equal(t, "0.4", spec.Settings["bm25_b"])
+	}
+	params["bm25_b"] = "0.75"
+	_, _, _, err = newBM25IndexDefinition(record, "sparse", "text_index", params)
+	require.ErrorIs(t, err, ErrConflict)
+}
+
 func TestBM25IndexDefinitionRestoresCanonicalFloatParamsAndFunction(t *testing.T) {
 	record, originalFunction, _, _ := bm25CorpusTestDefinition(t)
 	for _, indexType := range []string{"SPARSE_INVERTED_INDEX", "AUTOINDEX"} {
